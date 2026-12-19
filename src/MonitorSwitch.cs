@@ -1,0 +1,1207 @@
+﻿// MonitorSwitch - modos de monitor configurables (se guardan en modos.json al lado del .exe)
+// Compilar en Windows: C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /win32icon:MonitorSwitch.ico /r:System.Web.Extensions.dll /out:MonitorSwitch.exe MonitorSwitch.cs
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+// ───────────────────────────── API de Windows ─────────────────────────────
+
+static class Native
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public int dmFields;
+        public int dmPositionX, dmPositionY;
+        public int dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+
+    public const int ATTACHED_TO_DESKTOP = 0x1, PRIMARY_DEVICE = 0x4, MIRRORING_DRIVER = 0x8;
+    public const int EDD_GET_DEVICE_INTERFACE_NAME = 0x1;
+    public const int DM_POSITION = 0x20, DM_BITSPERPEL = 0x40000, DM_PELSWIDTH = 0x80000,
+                     DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000;
+    public const int CDS_UPDATEREGISTRY = 0x1, CDS_SET_PRIMARY = 0x10, CDS_NORESET = 0x10000000;
+    public const int ENUM_CURRENT_SETTINGS = -1;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool EnumDisplayDevices(string lpDevice, int iDevNum, ref DISPLAY_DEVICE dd, int flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool EnumDisplaySettings(string name, int mode, ref DEVMODE dm);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int ChangeDisplaySettingsEx(string name, ref DEVMODE dm, IntPtr hwnd, int flags, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int ChangeDisplaySettingsEx(string name, IntPtr dm, IntPtr hwnd, int flags, IntPtr lParam);
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")]
+    public static extern bool ReleaseCapture();
+    [DllImport("user32.dll")]
+    public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+}
+
+// ───────────────────────────── Datos (modos.json) ─────────────────────────────
+
+public class MonitorInfo
+{
+    public string Id;                 // identificador estable de Windows
+    public string Nombre;             // nombre que se muestra
+    public List<string> Modos;        // "3840x2160@144", lo que admite el monitor
+}
+
+public class Pantalla
+{
+    public string Monitor;            // Id del monitor
+    public string Posicion;           // Principal, Izquierda, Derecha, Arriba, Abajo, Apagado
+    public int Ancho, Alto, Hz;
+}
+
+public class Modo
+{
+    public string Nombre;
+    public string Color;              // "#58A6FF"
+    public List<Pantalla> Pantallas;
+}
+
+public class Config
+{
+    public List<MonitorInfo> Monitores;
+    public List<Modo> Modos;
+
+    public static readonly string[] Posiciones = { "Principal", "Izquierda", "Derecha", "Arriba", "Abajo", "Apagado" };
+    public static readonly string[] Colores = { "#58A6FF", "#78C88C", "#E66E5A", "#E6B450", "#B48CF0", "#50C8D2", "#F08CC8", "#A0A5AF" };
+
+    static string path;
+    public static string FilePath
+    {
+        get
+        {
+            if (path != null) return path;
+            string dir = Path.GetDirectoryName(Application.ExecutablePath);
+            string p = Path.Combine(dir, "modos.json");
+            if (File.Exists(p) || CanWrite(dir)) return path = p;
+            string alt = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MonitorSwitch");
+            Directory.CreateDirectory(alt);
+            return path = Path.Combine(alt, "modos.json");
+        }
+    }
+
+    static bool CanWrite(string dir)
+    {
+        try
+        {
+            string t = Path.Combine(dir, ".prueba_escritura");
+            File.WriteAllText(t, "");
+            File.Delete(t);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    public static Config Load()
+    {
+        if (!File.Exists(FilePath)) return null;
+        var c = new JavaScriptSerializer().Deserialize<Config>(File.ReadAllText(FilePath, Encoding.UTF8));
+        if (c == null) return null;
+        c.Normalize();
+        return c;
+    }
+
+    public void Save()
+    {
+        string json = new JavaScriptSerializer().Serialize(this);
+        File.WriteAllText(FilePath, Pretty(json), new UTF8Encoding(false));
+    }
+
+    public void Normalize()
+    {
+        if (Monitores == null) Monitores = new List<MonitorInfo>();
+        if (Modos == null) Modos = new List<Modo>();
+        foreach (var m in Monitores) if (m.Modos == null) m.Modos = new List<string>();
+        foreach (var m in Modos)
+        {
+            if (m.Pantallas == null) m.Pantallas = new List<Pantalla>();
+            if (string.IsNullOrEmpty(m.Nombre)) m.Nombre = "Modo";
+            if (string.IsNullOrEmpty(m.Color)) m.Color = Colores[0];
+        }
+    }
+
+    public Config Clone()
+    {
+        var s = new JavaScriptSerializer();
+        var c = s.Deserialize<Config>(s.Serialize(this));
+        c.Normalize();
+        return c;
+    }
+
+    public MonitorInfo FindInfo(string id) { return Monitores.FirstOrDefault(m => m.Id == id); }
+
+    // Guarda los monitores que se ven ahora, con lo que admiten, para poder editarlos aunque estén apagados.
+    public bool Remember(List<Monitor> live)
+    {
+        bool changed = false;
+        foreach (var m in live)
+        {
+            var info = FindInfo(m.Id);
+            if (info == null)
+            {
+                info = new MonitorInfo { Id = m.Id, Nombre = m.DefaultName(), Modos = new List<string>() };
+                Monitores.Add(info);
+                changed = true;
+            }
+            if (!info.Modos.SequenceEqual(m.Modes)) { info.Modos = new List<string>(m.Modes); changed = true; }
+        }
+        return changed;
+    }
+
+    // Tus 3 modos de siempre, para la primera vez que se abre la app.
+    public static Config Defaults(List<Monitor> live)
+    {
+        var c = new Config { Monitores = new List<MonitorInfo>(), Modos = new List<Modo>() };
+        c.Remember(live);
+        var main = Display.PickMain(live);
+        var second = live.FirstOrDefault(m => m != main);
+
+        var normal = new Modo { Nombre = "Normal", Color = Colores[0], Pantallas = new List<Pantalla>() };
+        normal.Pantallas.Add(new Pantalla { Monitor = main.Id, Posicion = "Principal", Ancho = 3840, Alto = 2160, Hz = 144 });
+
+        var doble = new Modo { Nombre = "Doble", Color = Colores[1], Pantallas = new List<Pantalla>() };
+        doble.Pantallas.Add(new Pantalla { Monitor = main.Id, Posicion = "Principal", Ancho = 3840, Alto = 2160, Hz = 144 });
+        if (second != null)
+            doble.Pantallas.Add(new Pantalla { Monitor = second.Id, Posicion = "Izquierda", Ancho = 1920, Alto = 1080, Hz = 60 });
+
+        var juegos = new Modo { Nombre = "Juegos", Color = Colores[2], Pantallas = new List<Pantalla>() };
+        juegos.Pantallas.Add(new Pantalla { Monitor = main.Id, Posicion = "Principal", Ancho = 1920, Alto = 1080, Hz = 144 });
+
+        // Si el monitor no admite justo esos valores, se cae al más parecido que sí admita.
+        foreach (var modo in new[] { normal, doble, juegos })
+            foreach (var p in modo.Pantallas) FitToMonitor(p, c.FindInfo(p.Monitor));
+
+        c.Modos.Add(normal); c.Modos.Add(doble); c.Modos.Add(juegos);
+        return c;
+    }
+
+    public static void FitToMonitor(Pantalla p, MonitorInfo info)
+    {
+        if (info == null || info.Modos.Count == 0) return;
+        string want = Monitor.ModeKey(p.Ancho, p.Alto, p.Hz);
+        if (info.Modos.Contains(want)) return;
+        var sameRes = info.Modos.Where(s => s.StartsWith(p.Ancho + "x" + p.Alto + "@")).ToList();
+        string pick = sameRes.Count > 0
+            ? sameRes.OrderBy(s => Math.Abs(Monitor.ParseHz(s) - p.Hz)).First()
+            : info.Modos[0];
+        Monitor.ParseKey(pick, out p.Ancho, out p.Alto, out p.Hz);
+    }
+
+    // JSON con sangría, para que se pueda leer y retocar a mano.
+    static string Pretty(string json)
+    {
+        var sb = new StringBuilder();
+        int indent = 0; bool inStr = false;
+        for (int i = 0; i < json.Length; i++)
+        {
+            char ch = json[i];
+            if (inStr)
+            {
+                sb.Append(ch);
+                if (ch == '\\' && i + 1 < json.Length) { sb.Append(json[++i]); continue; }
+                if (ch == '"') inStr = false;
+                continue;
+            }
+            switch (ch)
+            {
+                case '"': inStr = true; sb.Append(ch); break;
+                case '{': case '[':
+                    sb.Append(ch);
+                    if (i + 1 < json.Length && (json[i + 1] == '}' || json[i + 1] == ']')) { sb.Append(json[++i]); break; }
+                    indent++; sb.Append("\r\n").Append(' ', indent * 2); break;
+                case '}': case ']':
+                    indent--; sb.Append("\r\n").Append(' ', indent * 2).Append(ch); break;
+                case ',': sb.Append(ch).Append("\r\n").Append(' ', indent * 2); break;
+                case ':': sb.Append(": "); break;
+                default: sb.Append(ch); break;
+            }
+        }
+        return sb.ToString();
+    }
+}
+
+// ───────────────────────────── Monitores ─────────────────────────────
+
+public class Monitor
+{
+    public string Device;      // \\.\DISPLAY1 (puede cambiar al reiniciar)
+    public string Id;          // identificador estable del monitor
+    public string Model;       // código de modelo, p. ej. ABC1234
+    public string Desc;        // "Generic PnP Monitor"
+    public bool Primary;
+    public int X, Y, W, H, Hz;
+    public List<string> Modes = new List<string>();
+
+    public bool Supports4K { get { return Modes.Any(s => s.StartsWith("3840x2160@")); } }
+
+    public static string ModeKey(int w, int h, int hz) { return w + "x" + h + "@" + hz; }
+    public static int ParseHz(string key) { int w, h, hz; ParseKey(key, out w, out h, out hz); return hz; }
+    public static bool ParseKey(string key, out int w, out int h, out int hz)
+    {
+        w = h = hz = 0;
+        var a = key.Split('x', '@');
+        return a.Length == 3 && int.TryParse(a[0], out w) && int.TryParse(a[1], out h) && int.TryParse(a[2], out hz);
+    }
+
+    public string DefaultName()
+    {
+        string max = Modes.Count > 0 ? Modes[0].Split(new[] { '@' })[0].Replace("x", "×") : W + "×" + H;
+        string d = string.IsNullOrEmpty(Desc) || Desc.StartsWith("Generic") ? "Monitor" : Desc;
+        return d + " " + max + (string.IsNullOrEmpty(Model) ? "" : " (" + Model + ")");
+    }
+}
+
+static class Display
+{
+    public static List<Monitor> Attached()
+    {
+        var list = new List<Monitor>();
+        for (int i = 0; ; i++)
+        {
+            var dd = new Native.DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd);
+            if (!Native.EnumDisplayDevices(null, i, ref dd, 0)) break;
+            if ((dd.StateFlags & Native.MIRRORING_DRIVER) != 0) continue;
+            if ((dd.StateFlags & Native.ATTACHED_TO_DESKTOP) == 0) continue;
+
+            var dm = NewMode();
+            if (!Native.EnumDisplaySettings(dd.DeviceName, Native.ENUM_CURRENT_SETTINGS, ref dm)) continue;
+
+            var m = new Monitor
+            {
+                Device = dd.DeviceName,
+                Primary = (dd.StateFlags & Native.PRIMARY_DEVICE) != 0,
+                X = dm.dmPositionX, Y = dm.dmPositionY, W = dm.dmPelsWidth, H = dm.dmPelsHeight, Hz = dm.dmDisplayFrequency,
+                Modes = ListModes(dd.DeviceName)
+            };
+
+            var mon = new Native.DISPLAY_DEVICE(); mon.cb = Marshal.SizeOf(mon);
+            if (Native.EnumDisplayDevices(dd.DeviceName, 0, ref mon, Native.EDD_GET_DEVICE_INTERFACE_NAME)
+                && !string.IsNullOrEmpty(mon.DeviceID))
+            {
+                m.Id = mon.DeviceID;                          // \\?\DISPLAY#ABC1234#5&xxxx&0&UID1234#{...}
+                m.Desc = mon.DeviceString;
+                var parts = mon.DeviceID.Split(new[] { '#' });
+                if (parts.Length > 1) m.Model = parts[1];
+            }
+            if (string.IsNullOrEmpty(m.Id)) m.Id = dd.DeviceName;
+            list.Add(m);
+        }
+        return list;
+    }
+
+    static List<string> ListModes(string device)
+    {
+        var set = new HashSet<string>();
+        var raw = new List<int[]>();
+        for (int i = 0; ; i++)
+        {
+            var dm = NewMode();
+            if (!Native.EnumDisplaySettings(device, i, ref dm)) break;
+            if (dm.dmBitsPerPel != 32 || dm.dmDisplayFrequency <= 1) continue;
+            if (set.Add(Monitor.ModeKey(dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency)))
+                raw.Add(new[] { dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency });
+        }
+        return raw.OrderByDescending(r => r[0] * r[1]).ThenByDescending(r => r[0]).ThenByDescending(r => r[2])
+                  .Select(r => Monitor.ModeKey(r[0], r[1], r[2])).ToList();
+    }
+
+    public static Native.DEVMODE NewMode()
+    {
+        var dm = new Native.DEVMODE();
+        dm.dmDeviceName = ""; dm.dmFormName = "";
+        dm.dmSize = (short)Marshal.SizeOf(typeof(Native.DEVMODE));
+        return dm;
+    }
+
+    // Busca un modo con esa resolución. Tolera 143/144, 59/60, etc.
+    static Native.DEVMODE? FindMode(string device, int w, int h, int hz)
+    {
+        Native.DEVMODE? best = null; int bestDiff = int.MaxValue;
+        for (int i = 0; ; i++)
+        {
+            var dm = NewMode();
+            if (!Native.EnumDisplaySettings(device, i, ref dm)) break;
+            if (dm.dmPelsWidth != w || dm.dmPelsHeight != h || dm.dmBitsPerPel != 32) continue;
+            int diff = Math.Abs(dm.dmDisplayFrequency - hz);
+            if (diff <= 1 && diff < bestDiff) { best = dm; bestDiff = diff; }
+        }
+        return best;
+    }
+
+    static int Set(string device, Native.DEVMODE dm, int extraFlags)
+    {
+        return Native.ChangeDisplaySettingsEx(device, ref dm, IntPtr.Zero,
+            Native.CDS_UPDATEREGISTRY | Native.CDS_NORESET | extraFlags, IntPtr.Zero);
+    }
+
+    static void ApplyAll() { Native.ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero); }
+
+    static void DisplaySwitch(string arg)
+    {
+        try
+        {
+            var p = Process.Start(new ProcessStartInfo(
+                Environment.ExpandEnvironmentVariables(@"%SystemRoot%\System32\DisplaySwitch.exe"), arg)
+                { UseShellExecute = false, CreateNoWindow = true });
+            if (p != null) p.WaitForExit(5000);
+        }
+        catch { }
+    }
+
+    static bool WaitFor(Func<List<Monitor>, bool> cond, int ms)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < ms)
+        {
+            if (cond(Attached())) return true;
+            Thread.Sleep(400);
+        }
+        return cond(Attached());
+    }
+
+    // Enciende todos los monitores conectados (modo "Extender") hasta que se cumpla la condición.
+    public static List<Monitor> TurnAllOn(Func<List<Monitor>, bool> enough, Action<string> log)
+    {
+        var mons = Attached();
+        if (enough(mons)) return mons;
+        log("Encendiendo los monitores apagados...");
+        DisplaySwitch("/extend");
+        if (!WaitFor(enough, 6000))
+        {
+            DisplaySwitch("3"); // formato numérico que usan algunas versiones de Windows 11
+            WaitFor(enough, 6000);
+        }
+        Thread.Sleep(800);
+        return Attached();
+    }
+
+    // El principal es el que admite 4K; si no se puede saber, el que Windows marca como principal.
+    public static Monitor PickMain(List<Monitor> mons)
+    {
+        var k4 = mons.Where(m => m.Supports4K).ToList();
+        if (k4.Count == 1) return k4[0];
+        return mons.FirstOrDefault(m => m.Primary) ?? mons[0];
+    }
+
+    // Empareja el monitor guardado con uno real: por Id exacto, y si no, por modelo.
+    static Monitor Match(List<Monitor> live, string id)
+    {
+        var exact = live.FirstOrDefault(m => m.Id == id);
+        if (exact != null) return exact;
+        var parts = (id ?? "").Split(new[] { '#' });
+        if (parts.Length < 2) return null;
+        var byModel = live.Where(m => m.Model == parts[1]).ToList();
+        return byModel.Count == 1 ? byModel[0] : null;
+    }
+
+    public static void Apply(Modo modo, Config cfg, Action<string> log)
+    {
+        var active = modo.Pantallas.Where(p => p.Posicion != "Apagado").ToList();
+        var mainP = active.FirstOrDefault(p => p.Posicion == "Principal");
+        if (mainP == null) throw new Exception("El modo " + modo.Nombre + " no tiene monitor principal. Ponle uno en el editor.");
+
+        Func<List<Monitor>, bool> allThere = l => active.All(p => Match(l, p.Monitor) != null);
+        var mons = TurnAllOn(allThere, log);
+        foreach (var p in active)
+            if (Match(mons, p.Monitor) == null)
+                throw new Exception("No encuentro el monitor " + NameOf(cfg, p.Monitor) + ". ¿Está encendido y conectado?");
+
+        // Calcula la posición de cada monitor respecto al principal, centrado en su lado.
+        var main = Match(mons, mainP.Monitor);
+        var plan = new List<KeyValuePair<Monitor, Native.DEVMODE>>();
+        var used = new HashSet<string>();
+        int left = 0, right = mainP.Ancho, top = 0, bottom = mainP.Alto;
+
+        foreach (var p in new[] { mainP }.Concat(active.Where(a => a != mainP)))
+        {
+            var m = Match(mons, p.Monitor);
+            if (!used.Add(m.Device)) continue;
+            var found = FindMode(m.Device, p.Ancho, p.Alto, p.Hz);
+            if (found == null)
+                throw new Exception(string.Format("El monitor {0} no admite {1}×{2} a {3} Hz.", NameOf(cfg, p.Monitor), p.Ancho, p.Alto, p.Hz));
+            var dm = found.Value;
+            dm.dmFields = Native.DM_PELSWIDTH | Native.DM_PELSHEIGHT | Native.DM_DISPLAYFREQUENCY | Native.DM_BITSPERPEL | Native.DM_POSITION;
+            int x = 0, y = 0;
+            switch (p.Posicion)
+            {
+                case "Izquierda": left -= p.Ancho; x = left; y = (mainP.Alto - p.Alto) / 2; break;
+                case "Derecha": x = right; right += p.Ancho; y = (mainP.Alto - p.Alto) / 2; break;
+                case "Arriba": top -= p.Alto; y = top; x = (mainP.Ancho - p.Ancho) / 2; break;
+                case "Abajo": y = bottom; bottom += p.Alto; x = (mainP.Ancho - p.Ancho) / 2; break;
+            }
+            dm.dmPositionX = x; dm.dmPositionY = y;
+            plan.Add(new KeyValuePair<Monitor, Native.DEVMODE>(m, dm));
+        }
+
+        log("Aplicando modo " + modo.Nombre + "...");
+        foreach (var step in plan)
+        {
+            int r = Set(step.Key.Device, step.Value, step.Key == main ? Native.CDS_SET_PRIMARY : 0);
+            if (r != 0) throw new Exception("Windows rechazó el cambio en " + step.Key.Device + " (código " + r + ").");
+        }
+        foreach (var other in mons.Where(m => !used.Contains(m.Device)))
+        {
+            var off = NewMode();
+            off.dmFields = Native.DM_POSITION | Native.DM_PELSWIDTH | Native.DM_PELSHEIGHT;
+            Set(other.Device, off, 0);
+        }
+        ApplyAll();
+
+        int expected = plan.Count;
+        if (!WaitFor(l => l.Count == expected, 3000) && expected == 1)
+        {
+            // Plan B: "Solo pantalla de PC" de Windows (usa el monitor principal).
+            DisplaySwitch("/internal");
+            if (!WaitFor(l => l.Count == 1, 5000)) { DisplaySwitch("1"); WaitFor(l => l.Count == 1, 5000); }
+            var now = Attached();
+            if (now.Count == 1 && now[0].Device == main.Device && (now[0].W != mainP.Ancho || now[0].H != mainP.Alto))
+            {
+                var dm2 = plan[0].Value;
+                dm2.dmPositionX = 0; dm2.dmPositionY = 0;
+                Set(now[0].Device, dm2, Native.CDS_SET_PRIMARY);
+                ApplyAll();
+            }
+        }
+    }
+
+    static string NameOf(Config cfg, string id)
+    {
+        var info = cfg.FindInfo(id);
+        return info != null ? info.Nombre : id;
+    }
+
+    // Crea un modo a partir de cómo están los monitores ahora mismo.
+    public static Modo FromCurrent(List<Monitor> live, string name, string color)
+    {
+        var modo = new Modo { Nombre = name, Color = color, Pantallas = new List<Pantalla>() };
+        var main = live.FirstOrDefault(m => m.Primary) ?? live[0];
+        foreach (var m in live)
+        {
+            string pos = "Principal";
+            if (m != main)
+            {
+                if (m.X + m.W <= main.X) pos = "Izquierda";
+                else if (m.X >= main.X + main.W) pos = "Derecha";
+                else if (m.Y + m.H <= main.Y) pos = "Arriba";
+                else pos = "Abajo";
+            }
+            modo.Pantallas.Add(new Pantalla { Monitor = m.Id, Posicion = pos, Ancho = m.W, Alto = m.H, Hz = m.Hz });
+        }
+        return modo;
+    }
+}
+
+// ───────────────────────────── Estilo ─────────────────────────────
+
+static class Theme
+{
+    public static readonly Color Bg = Color.FromArgb(24, 26, 31);
+    public static readonly Color Card = Color.FromArgb(38, 41, 49);
+    public static readonly Color CardHover = Color.FromArgb(52, 56, 67);
+    public static readonly Color Fg = Color.FromArgb(235, 236, 240);
+    public static readonly Color Dim = Color.FromArgb(150, 155, 168);
+    public static readonly Color Input = Color.FromArgb(46, 50, 59);
+
+    public static Color Parse(string hex)
+    {
+        try { return ColorTranslator.FromHtml(hex); } catch { return Color.FromArgb(88, 166, 255); }
+    }
+    public static string Hex(Color c) { return string.Format("#{0:X2}{1:X2}{2:X2}", c.R, c.G, c.B); }
+
+    public static float Scale(Control c)
+    {
+        using (var g = c.CreateGraphics()) return g.DpiX / 96f;
+    }
+
+    public static Button FlatButton(string text, float k)
+    {
+        var b = new Button
+        {
+            Text = text, FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Fg,
+            Cursor = Cursors.Hand, Height = (int)(30 * k), AutoSize = false
+        };
+        b.FlatAppearance.BorderSize = 0;
+        b.FlatAppearance.MouseOverBackColor = CardHover;
+        b.FlatAppearance.MouseDownBackColor = CardHover;
+        return b;
+    }
+
+    public static ComboBox Combo(float k, int w)
+    {
+        return new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
+            BackColor = Input, ForeColor = Fg, Width = (int)(w * k)
+        };
+    }
+}
+
+// ───────────────────────────── Ventana principal ─────────────────────────────
+
+class MainForm : Form
+{
+    Config cfg;
+    Label status;
+    Button gear;
+    List<Button> buttons = new List<Button>();
+    float k;
+    bool busy;
+
+    public MainForm()
+    {
+        Text = "MonitorSwitch";
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.None;
+        MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = Theme.Bg; ForeColor = Theme.Fg;
+        Font = new Font("Segoe UI", 10F);
+        DoubleBuffered = true;
+        KeyPreview = true;
+        KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+        MouseDown += Drag;
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        k = Theme.Scale(this);
+
+        // La ventana sale enseguida; los monitores se detectan después, sin bloquearla.
+        cfg = new Config { Monitores = new List<MonitorInfo>(), Modos = new List<Modo>() };
+        Build();
+        gear.Enabled = false;
+        status.Text = "Detectando monitores...";
+        Shown += (s, e) =>
+        {
+            var t = new Thread(() =>
+            {
+                Config loaded = null; string error = null;
+                try { loaded = LoadOrCreate(); }
+                catch (Exception ex) { error = ex.ToString(); Program.Log(ex); }
+                BeginInvoke((Action)(() =>
+                {
+                    if (loaded != null) { cfg = loaded; Build(); CenterToScreen(); }
+                    else status.Text = "✗ Error al arrancar:\n" + error + "\n\n(guardado en " + Program.LogPath + ")";
+                    FitHeight();
+                }));
+            });
+            t.IsBackground = true;
+            t.Start();
+        };
+    }
+
+    // Sin borde de Windows: sombra, esquinas redondeadas (Windows 11) y se puede minimizar desde la barra de tareas.
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ClassStyle |= 0x20000;   // CS_DROPSHADOW
+            cp.Style |= 0x20000;        // WS_MINIMIZEBOX
+            return cp;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try { int round = 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, 4); } catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using (var pen = new Pen(Color.FromArgb(60, 64, 76)))
+            e.Graphics.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+    }
+
+    // Arrastrar la ventana pinchando en cualquier zona vacía o en el título.
+    void Drag(object sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        Native.ReleaseCapture();
+        Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);   // WM_NCLBUTTONDOWN, HTCAPTION
+    }
+
+    Button TitleButton(string text, int x, int y, Color hover, EventHandler click)
+    {
+        var b = Theme.FlatButton(text, k);
+        b.BackColor = Theme.Bg;
+        b.FlatAppearance.MouseOverBackColor = hover;
+        b.FlatAppearance.MouseDownBackColor = hover;
+        b.Font = new Font("Segoe UI", 10F);
+        b.Size = new Size(S(34), S(30));
+        b.Location = new Point(x, y);
+        b.TabStop = false;
+        b.Click += click;
+        Controls.Add(b);
+        return b;
+    }
+
+    static Config LoadOrCreate()
+    {
+        Config c = null;
+        try { c = Config.Load(); }
+        catch (Exception ex)
+        {
+            MessageBox.Show("No he podido leer " + Config.FilePath + ":\n" + ex.Message +
+                "\n\nVoy a empezar con los modos de siempre. El archivo viejo se guarda como modos.json.roto.",
+                "MonitorSwitch", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            try { File.Copy(Config.FilePath, Config.FilePath + ".roto", true); } catch { }
+        }
+        var live = Display.Attached();
+        if (c == null)
+        {
+            // Primera vez: enciende los dos monitores un momento para conocerlos y crear el modo Doble.
+            if (live.Count < 2) live = Display.TurnAllOn(l => l.Count >= 2, s => { });
+            c = Config.Defaults(live);
+            TrySave(c);
+        }
+        else if (c.Remember(live)) TrySave(c);
+        return c;
+    }
+
+    static void TrySave(Config c)
+    {
+        try { c.Save(); }
+        catch (Exception ex)
+        {
+            MessageBox.Show("No he podido guardar " + Config.FilePath + ":\n" + ex.Message,
+                "MonitorSwitch", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    int S(int v) { return (int)(v * k); }
+
+    void Build()
+    {
+        SuspendLayout();
+        Controls.Clear();
+        buttons.Clear();
+        int width = S(380), x = S(20), y = S(16);
+
+        var title = new Label { Text = "Elige un modo", Font = new Font("Segoe UI Semibold", 15F),
+            AutoSize = true, Location = new Point(x, y), ForeColor = Theme.Fg };
+        title.MouseDown += Drag;
+        Controls.Add(title);
+
+        var close = TitleButton("✕", x + width - S(34), y + S(4), Color.FromArgb(196, 43, 28), (s, e) => Close());
+        var min = TitleButton("—", close.Left - S(36), y + S(4), Theme.CardHover, (s, e) => WindowState = FormWindowState.Minimized);
+
+        gear = Theme.FlatButton("⚙  Editar", k);
+        gear.Font = new Font("Segoe UI", 9.5F);
+        gear.Width = S(90);
+        gear.Location = new Point(min.Left - S(8) - gear.Width, y + S(4));
+        gear.Click += (s, e) => OpenEditor();
+        Controls.Add(gear);
+
+        y += S(50);
+        if (cfg.Modos.Count == 0)
+        {
+            Controls.Add(new Label { Text = "No hay modos. Pulsa Editar para crear uno.", ForeColor = Theme.Dim,
+                AutoSize = true, Location = new Point(x, y) });
+            y += S(36);
+        }
+        foreach (var modo in cfg.Modos)
+        {
+            AddButton(modo, x, y, width);
+            y += S(64);
+        }
+
+        status = new Label
+        {
+            Location = new Point(x, y + S(6)), AutoSize = true, MaximumSize = new Size(width, 0),
+            ForeColor = Theme.Dim, Font = new Font("Segoe UI", 8.5F)
+        };
+        status.MouseDown += Drag;
+        Controls.Add(status);
+        ShowCurrent();
+        ResumeLayout();
+        FitHeight();
+    }
+
+    void FitHeight()
+    {
+        ClientSize = new Size(S(420), status.Bottom + S(16));
+        Invalidate();
+    }
+
+    void AddButton(Modo modo, int x, int y, int width)
+    {
+        Color accent = Theme.Parse(modo.Color);
+        string name = modo.Nombre;
+        var b = Theme.FlatButton("", k);
+        b.Location = new Point(x, y);
+        b.Size = new Size(width, S(54));
+        b.Paint += (s, e) =>
+        {
+            var g = e.Graphics;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using (var br = new SolidBrush(b.Enabled ? accent : Theme.Dim))
+                g.FillRectangle(br, 0, 0, S(5), b.Height);
+            using (var f = new Font("Segoe UI Semibold", 13F))
+            using (var c = new SolidBrush(b.Enabled ? Theme.Fg : Theme.Dim))
+            {
+                var sz = g.MeasureString(name, f);
+                g.DrawString(name, f, c, S(18), (b.Height - sz.Height) / 2);
+            }
+        };
+        b.Click += (s, e) => Run(modo);
+        buttons.Add(b);
+        Controls.Add(b);
+    }
+
+    void SetBusy(bool on)
+    {
+        busy = on;
+        foreach (var b in buttons) { b.Enabled = !on; b.Invalidate(); }
+        gear.Enabled = !on;
+    }
+
+    void Run(Modo modo)
+    {
+        if (busy) return;
+        SetBusy(true);
+        Action<string> log = msg => BeginInvoke((Action)(() => { status.Text = msg; FitHeight(); }));
+        var snapshot = cfg;
+        var t = new Thread(() =>
+        {
+            string result;
+            try
+            {
+                Display.Apply(modo, snapshot, log);
+                Thread.Sleep(1000);
+                result = "✓ Modo " + modo.Nombre + " aplicado.\n" + Summary(snapshot);
+            }
+            catch (Exception ex) { result = "✗ " + ex.Message; }
+            BeginInvoke((Action)(() =>
+            {
+                status.Text = result;
+                SetBusy(false);
+                FitHeight();
+                CenterToScreen();
+            }));
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    void OpenEditor()
+    {
+        var live = Display.Attached();
+        if (cfg.Remember(live)) TrySave(cfg);
+        using (var ed = new EditorForm(cfg.Clone(), live))
+        {
+            ed.Icon = Icon;
+            if (ed.ShowDialog(this) == DialogResult.OK)
+            {
+                cfg = ed.Result;
+                TrySave(cfg);
+                Build();
+                CenterToScreen();
+            }
+        }
+    }
+
+    static string Summary(Config cfg)
+    {
+        try
+        {
+            return string.Join("\n", Display.Attached().Select(m =>
+            {
+                var info = cfg.FindInfo(m.Id);
+                string n = info != null ? info.Nombre : m.DefaultName();
+                return string.Format("{0}: {1}×{2} · {3} Hz{4}", n, m.W, m.H, m.Hz, m.Primary ? " · principal" : "");
+            }));
+        }
+        catch { return ""; }
+    }
+
+    void ShowCurrent() { status.Text = "Ahora mismo:\n" + Summary(cfg); }
+}
+
+// ───────────────────────────── Editor de modos ─────────────────────────────
+
+class EditorForm : Form
+{
+    public Config Result { get { return cfg; } }
+    Config cfg;
+    List<Monitor> live;
+    float k;
+
+    ListBox list;
+    TextBox nameBox;
+    Button colorBtn;
+    Panel rowsPanel;
+    Panel detail;
+    bool loading;
+
+    int S(int v) { return (int)(v * k); }
+
+    public EditorForm(Config c, List<Monitor> liveMonitors)
+    {
+        cfg = c; live = liveMonitors;
+        Text = "Editar modos";
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false; MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = Theme.Bg; ForeColor = Theme.Fg;
+        Font = new Font("Segoe UI", 9.5F);
+        k = Theme.Scale(this);
+        ClientSize = new Size(S(760), S(440));
+
+        // Columna izquierda: lista de modos
+        list = new ListBox
+        {
+            Location = new Point(S(16), S(16)), Size = new Size(S(200), S(300)),
+            BackColor = Theme.Card, ForeColor = Theme.Fg, BorderStyle = BorderStyle.None,
+            Font = new Font("Segoe UI", 11F), IntegralHeight = false
+        };
+        list.SelectedIndexChanged += (s, e) => ShowSelected();
+        Controls.Add(list);
+
+        int bx = S(16), by = S(324), bw = S(98), gap = S(4);
+        AddSmall("+ Añadir", bx, by, bw, AddMode);
+        AddSmall("Borrar", bx + bw + gap, by, bw, DeleteMode);
+        AddSmall("▲ Subir", bx, by + S(34), bw, () => MoveMode(-1));
+        AddSmall("▼ Bajar", bx + bw + gap, by + S(34), bw, () => MoveMode(1));
+        AddSmall("Copiar lo que tengo ahora", bx, by + S(68), bw * 2 + gap, CopyCurrent);
+
+        // Columna derecha: detalle del modo
+        detail = new Panel { Location = new Point(S(236), S(16)), Size = new Size(S(508), S(360)) };
+        Controls.Add(detail);
+
+        detail.Controls.Add(new Label { Text = "Nombre", ForeColor = Theme.Dim, AutoSize = true, Location = new Point(0, S(4)) });
+        nameBox = new TextBox
+        {
+            Location = new Point(S(70), 0), Width = S(250), BackColor = Theme.Input, ForeColor = Theme.Fg,
+            BorderStyle = BorderStyle.FixedSingle, Font = new Font("Segoe UI", 10.5F)
+        };
+        nameBox.TextChanged += (s, e) =>
+        {
+            if (loading || Current == null) return;
+            Current.Nombre = nameBox.Text;
+            int i = list.SelectedIndex;
+            loading = true; list.Items[i] = DisplayName(Current); loading = false;
+        };
+        detail.Controls.Add(nameBox);
+
+        colorBtn = Theme.FlatButton("Color", k);
+        colorBtn.Location = new Point(S(336), 0); colorBtn.Width = S(100);
+        colorBtn.Click += (s, e) => PickColor();
+        detail.Controls.Add(colorBtn);
+
+        string[] heads = { "Monitor", "Posición", "Resolución", "Hz" };
+        int[] headX = { 0, 180, 290, 408 };
+        for (int i = 0; i < heads.Length; i++)
+            detail.Controls.Add(new Label
+            {
+                Text = heads[i], ForeColor = Theme.Dim, AutoSize = true,
+                Location = new Point(S(headX[i]), S(48)), Font = new Font("Segoe UI", 8.5F)
+            });
+        rowsPanel = new Panel { Location = new Point(0, S(70)), Size = new Size(S(508), S(220)), AutoScroll = true };
+        detail.Controls.Add(rowsPanel);
+
+        detail.Controls.Add(new Label
+        {
+            Text = "Los monitores que no sean el principal se colocan centrados en el lado que elijas.\n" +
+                   "Si un modo necesita un monitor apagado, la app lo enciende sola.",
+            ForeColor = Theme.Dim, AutoSize = true, MaximumSize = new Size(S(508), 0),
+            Location = new Point(0, S(300)), Font = new Font("Segoe UI", 8.5F)
+        });
+
+        // Abajo: guardar / cancelar
+        var save = Theme.FlatButton("Guardar", k);
+        save.BackColor = Color.FromArgb(48, 92, 150);
+        save.Width = S(110); save.Location = new Point(ClientSize.Width - S(16) - S(110), ClientSize.Height - S(46));
+        save.Click += (s, e) => TrySave();
+        Controls.Add(save);
+
+        var cancel = Theme.FlatButton("Cancelar", k);
+        cancel.Width = S(110); cancel.Location = new Point(save.Left - S(8) - S(110), save.Top);
+        cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
+        Controls.Add(cancel);
+        CancelButton = cancel;
+
+        foreach (var m in cfg.Modos) list.Items.Add(DisplayName(m));
+        if (list.Items.Count > 0) list.SelectedIndex = 0; else ShowSelected();
+    }
+
+    static string DisplayName(Modo m) { return string.IsNullOrEmpty(m.Nombre) ? "(sin nombre)" : m.Nombre; }
+
+    Modo Current { get { return list.SelectedIndex >= 0 && list.SelectedIndex < cfg.Modos.Count ? cfg.Modos[list.SelectedIndex] : null; } }
+
+    void AddSmall(string text, int x, int y, int w, Action a)
+    {
+        var b = Theme.FlatButton(text, k);
+        b.Location = new Point(x, y); b.Width = w;
+        b.Font = new Font("Segoe UI", 9F);
+        b.Click += (s, e) => a();
+        Controls.Add(b);
+    }
+
+    string NextColor() { return Config.Colores[cfg.Modos.Count % Config.Colores.Length]; }
+
+    void AddMode()
+    {
+        var modo = new Modo { Nombre = "Modo nuevo", Color = NextColor(), Pantallas = new List<Pantalla>() };
+        var main = live.Count > 0 ? Display.PickMain(live) : null;
+        if (main != null)
+            modo.Pantallas.Add(new Pantalla { Monitor = main.Id, Posicion = "Principal", Ancho = main.W, Alto = main.H, Hz = main.Hz });
+        Insert(modo);
+        nameBox.Focus(); nameBox.SelectAll();
+    }
+
+    void CopyCurrent()
+    {
+        live = Display.Attached();
+        cfg.Remember(live);
+        if (live.Count == 0) return;
+        Insert(Display.FromCurrent(live, "Modo actual", NextColor()));
+        nameBox.Focus(); nameBox.SelectAll();
+    }
+
+    void Insert(Modo modo)
+    {
+        cfg.Modos.Add(modo);
+        list.Items.Add(DisplayName(modo));
+        list.SelectedIndex = list.Items.Count - 1;
+    }
+
+    void DeleteMode()
+    {
+        var m = Current;
+        if (m == null) return;
+        if (MessageBox.Show(this, "¿Borrar el modo \"" + m.Nombre + "\"?", "Editar modos",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        int i = list.SelectedIndex;
+        cfg.Modos.RemoveAt(i);
+        list.Items.RemoveAt(i);
+        if (list.Items.Count > 0) list.SelectedIndex = Math.Min(i, list.Items.Count - 1); else ShowSelected();
+    }
+
+    void MoveMode(int dir)
+    {
+        int i = list.SelectedIndex, j = i + dir;
+        if (i < 0 || j < 0 || j >= cfg.Modos.Count) return;
+        var m = cfg.Modos[i];
+        cfg.Modos.RemoveAt(i); cfg.Modos.Insert(j, m);
+        loading = true;
+        list.Items.RemoveAt(i); list.Items.Insert(j, DisplayName(m));
+        loading = false;
+        list.SelectedIndex = j;
+    }
+
+    void PickColor()
+    {
+        if (Current == null) return;
+        using (var d = new ColorDialog { Color = Theme.Parse(Current.Color), FullOpen = true })
+        {
+            if (d.ShowDialog(this) == DialogResult.OK)
+            {
+                Current.Color = Theme.Hex(d.Color);
+                colorBtn.ForeColor = d.Color;
+            }
+        }
+    }
+
+    void ShowSelected()
+    {
+        if (loading) return;
+        var m = Current;
+        detail.Enabled = m != null;
+        loading = true;
+        nameBox.Text = m != null ? m.Nombre : "";
+        colorBtn.ForeColor = m != null ? Theme.Parse(m.Color) : Theme.Dim;
+        colorBtn.Text = "■  Color";
+        loading = false;
+        BuildRows(m);
+    }
+
+    // Una fila por monitor conocido: posición, resolución y Hz.
+    void BuildRows(Modo modo)
+    {
+        rowsPanel.Controls.Clear();
+        if (modo == null) return;
+        int y = 0;
+        foreach (var info in cfg.Monitores)
+        {
+            var mi = info;
+            var p = modo.Pantallas.FirstOrDefault(x => x.Monitor == mi.Id);
+            bool on = live.Any(l => l.Id == mi.Id);
+
+            var name = new Label
+            {
+                Text = mi.Nombre + (on ? "" : "\n(apagado ahora)"), AutoSize = false,
+                Size = new Size(S(176), S(40)), Location = new Point(0, y), ForeColor = Theme.Fg,
+                TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI", 9F)
+            };
+            rowsPanel.Controls.Add(name);
+
+            var pos = Theme.Combo(k, 104); pos.Location = new Point(S(180), y + S(8));
+            pos.Items.AddRange(Config.Posiciones);
+            var res = Theme.Combo(k, 112); res.Location = new Point(S(290), y + S(8));
+            var hz = Theme.Combo(k, 70); hz.Location = new Point(S(408), y + S(8));
+
+            var resList = mi.Modos.Select(s => s.Split(new[] { '@' })[0]).Distinct().ToList();
+            foreach (var r in resList) res.Items.Add(r.Replace("x", "×"));
+
+            Action fillHz = () =>
+            {
+                hz.Items.Clear();
+                if (res.SelectedIndex < 0) return;
+                string r = resList[res.SelectedIndex];
+                foreach (var s in mi.Modos.Where(s => s.Split(new[] { '@' })[0] == r)) hz.Items.Add(s.Split(new[] { '@' })[1]);
+            };
+
+            Action save = () =>
+            {
+                if (loading) return;
+                string ps = (string)pos.SelectedItem ?? "Apagado";
+                var cur = modo.Pantallas.FirstOrDefault(x => x.Monitor == mi.Id);
+                if (cur == null) { cur = new Pantalla { Monitor = mi.Id }; modo.Pantallas.Add(cur); }
+                cur.Posicion = ps;
+                if (res.SelectedIndex >= 0)
+                {
+                    var wh = resList[res.SelectedIndex].Split(new[] { 'x' });
+                    cur.Ancho = int.Parse(wh[0]); cur.Alto = int.Parse(wh[1]);
+                }
+                int h;
+                if (hz.SelectedItem != null && int.TryParse((string)hz.SelectedItem, out h)) cur.Hz = h;
+                // Solo puede haber un principal: el anterior pasa a la izquierda.
+                if (ps == "Principal")
+                    foreach (var o in modo.Pantallas.Where(x => x != cur && x.Posicion == "Principal")) o.Posicion = "Izquierda";
+                bool active = ps != "Apagado";
+                res.Enabled = hz.Enabled = active;
+            };
+
+            loading = true;
+            pos.SelectedItem = p != null && Config.Posiciones.Contains(p.Posicion) ? p.Posicion : "Apagado";
+            int w0 = p != null ? p.Ancho : 0, h0 = p != null ? p.Alto : 0, hz0 = p != null ? p.Hz : 0;
+            if (p == null && mi.Modos.Count > 0) Monitor.ParseKey(mi.Modos[0], out w0, out h0, out hz0);
+            int ri = resList.IndexOf(w0 + "x" + h0);
+            res.SelectedIndex = ri >= 0 ? ri : (resList.Count > 0 ? 0 : -1);
+            fillHz();
+            int hi = hz.Items.IndexOf(hz0.ToString());
+            if (hi < 0 && hz.Items.Count > 0) hi = 0;
+            hz.SelectedIndex = hi;
+            res.Enabled = hz.Enabled = (string)pos.SelectedItem != "Apagado";
+            loading = false;
+
+            pos.SelectedIndexChanged += (s, e) =>
+            {
+                save();
+                if (!loading && (string)pos.SelectedItem == "Principal") { BeginInvoke((Action)(() => BuildRows(modo))); }
+            };
+            res.SelectedIndexChanged += (s, e) =>
+            {
+                if (loading) return;
+                string keep = (string)hz.SelectedItem;
+                loading = true;
+                fillHz();
+                int idx = keep != null ? hz.Items.IndexOf(keep) : -1;
+                hz.SelectedIndex = idx >= 0 ? idx : (hz.Items.Count > 0 ? 0 : -1);
+                loading = false;
+                save();
+            };
+            hz.SelectedIndexChanged += (s, e) => save();
+
+            rowsPanel.Controls.Add(pos);
+            rowsPanel.Controls.Add(res);
+            rowsPanel.Controls.Add(hz);
+            y += S(46);
+        }
+        if (cfg.Monitores.Count == 0)
+            rowsPanel.Controls.Add(new Label { Text = "No se ha detectado ningún monitor.", ForeColor = Theme.Dim, AutoSize = true });
+    }
+
+    void TrySave()
+    {
+        for (int i = 0; i < cfg.Modos.Count; i++)
+        {
+            var m = cfg.Modos[i];
+            m.Nombre = (m.Nombre ?? "").Trim();
+            string problem = null;
+            if (m.Nombre.Length == 0) problem = "Hay un modo sin nombre.";
+            else if (m.Pantallas.Count(p => p.Posicion == "Principal") != 1)
+                problem = "El modo \"" + m.Nombre + "\" necesita un monitor como Principal.";
+            if (problem != null)
+            {
+                list.SelectedIndex = i;
+                MessageBox.Show(this, problem, "Editar modos", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            m.Pantallas.RemoveAll(p => p.Posicion == "Apagado");
+        }
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+}
+
+static class Program
+{
+    public static string LogPath
+    {
+        get { return Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "MonitorSwitch-error.txt"); }
+    }
+
+    public static void Log(Exception ex)
+    {
+        try { File.AppendAllText(LogPath, DateTime.Now + "\r\n" + ex + "\r\n\r\n"); } catch { }
+    }
+
+    static void Fatal(Exception ex)
+    {
+        Log(ex);
+        MessageBox.Show("La app ha fallado:\n\n" + ex.Message + "\n\nDetalles en " + LogPath + "\n\n" + ex,
+            "MonitorSwitch", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    [STAThread]
+    static void Main()
+    {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (s, e) => Fatal(e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (s, e) => { var ex = e.ExceptionObject as Exception; if (ex != null) Fatal(ex); };
+        try { Run(); } catch (Exception ex) { Fatal(ex); }
+    }
+
+    static void Run()
+    {
+        try { Native.SetProcessDPIAware(); } catch { }
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.Run(new MainForm());
+    }
+}

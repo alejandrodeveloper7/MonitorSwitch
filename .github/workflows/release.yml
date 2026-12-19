@@ -1,0 +1,38 @@
+name: Release
+
+# Cada push a main compila la app y publica un GitHub Release nuevo con el zip.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compilar
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          Copy-Item src/MonitorSwitch.cs, src/MonitorSwitch.ico dist/
+          Compress-Archive -Path dist/* -DestinationPath MonitorSwitch.zip -Force
+
+      - name: Publicar release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "v1.0.${{ github.run_number }}"
+          $msg = git log -1 --pretty=%B
+          gh release create $tag MonitorSwitch.zip `
+            --target "${{ github.sha }}" `
+            --title "MonitorSwitch $tag" `
+            --notes "$msg"
