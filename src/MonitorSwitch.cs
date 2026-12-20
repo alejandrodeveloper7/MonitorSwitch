@@ -186,7 +186,7 @@ public class Config
                 Monitores.Add(info);
                 changed = true;
             }
-            if (!info.Modos.SequenceEqual(m.Modes)) { info.Modos = new List<string>(m.Modes); changed = true; }
+            if (m.Modes.Count > 0 && !info.Modos.SequenceEqual(m.Modes)) { info.Modos = new List<string>(m.Modes); changed = true; }
         }
         return changed;
     }
@@ -272,6 +272,7 @@ public class Monitor
     public string Model;       // código de modelo, p. ej. ABC1234
     public string Desc;        // "Generic PnP Monitor"
     public bool Primary;
+    public bool Active = true; // false: conectado pero fuera del escritorio (apagado para Windows)
     public int X, Y, W, H, Hz;
     public List<string> Modes = new List<string>();
 
@@ -296,7 +297,13 @@ public class Monitor
 
 static class Display
 {
-    public static List<Monitor> Attached()
+    // Monitores que forman parte del escritorio ahora mismo.
+    public static List<Monitor> Attached() { return Enumerate(false); }
+
+    // Todos los monitores conectados, también los que están fuera del escritorio (Active = false).
+    public static List<Monitor> All() { return Enumerate(true); }
+
+    static List<Monitor> Enumerate(bool includeDetached)
     {
         var list = new List<Monitor>();
         for (int i = 0; ; i++)
@@ -304,22 +311,29 @@ static class Display
             var dd = new Native.DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd);
             if (!Native.EnumDisplayDevices(null, i, ref dd, 0)) break;
             if ((dd.StateFlags & Native.MIRRORING_DRIVER) != 0) continue;
-            if ((dd.StateFlags & Native.ATTACHED_TO_DESKTOP) == 0) continue;
+            bool active = (dd.StateFlags & Native.ATTACHED_TO_DESKTOP) != 0;
+            if (!active && !includeDetached) continue;
 
-            var dm = NewMode();
-            if (!Native.EnumDisplaySettings(dd.DeviceName, Native.ENUM_CURRENT_SETTINGS, ref dm)) continue;
+            var mon = new Native.DISPLAY_DEVICE(); mon.cb = Marshal.SizeOf(mon);
+            bool hasMonitor = Native.EnumDisplayDevices(dd.DeviceName, 0, ref mon, Native.EDD_GET_DEVICE_INTERFACE_NAME)
+                && !string.IsNullOrEmpty(mon.DeviceID);
+            // Una salida de la gráfica sin monitor conectado no interesa.
+            if (!active && !hasMonitor) continue;
 
             var m = new Monitor
             {
                 Device = dd.DeviceName,
+                Active = active,
                 Primary = (dd.StateFlags & Native.PRIMARY_DEVICE) != 0,
-                X = dm.dmPositionX, Y = dm.dmPositionY, W = dm.dmPelsWidth, H = dm.dmPelsHeight, Hz = dm.dmDisplayFrequency,
                 Modes = ListModes(dd.DeviceName)
             };
-
-            var mon = new Native.DISPLAY_DEVICE(); mon.cb = Marshal.SizeOf(mon);
-            if (Native.EnumDisplayDevices(dd.DeviceName, 0, ref mon, Native.EDD_GET_DEVICE_INTERFACE_NAME)
-                && !string.IsNullOrEmpty(mon.DeviceID))
+            if (active)
+            {
+                var dm = NewMode();
+                if (!Native.EnumDisplaySettings(dd.DeviceName, Native.ENUM_CURRENT_SETTINGS, ref dm)) continue;
+                m.X = dm.dmPositionX; m.Y = dm.dmPositionY; m.W = dm.dmPelsWidth; m.H = dm.dmPelsHeight; m.Hz = dm.dmDisplayFrequency;
+            }
+            if (hasMonitor)
             {
                 m.Id = mon.DeviceID;                          // \\?\DISPLAY#ABC1234#5&xxxx&0&UID1234#{...}
                 m.Desc = mon.DeviceString;
@@ -443,8 +457,15 @@ static class Display
         var mainP = active.FirstOrDefault(p => p.Posicion == "Principal");
         if (mainP == null) throw new Exception("El modo " + modo.Nombre + " no tiene monitor principal. Ponle uno en el editor.");
 
+        // Se buscan también los monitores que están fuera del escritorio: se encienden al darles
+        // posición y resolución. DisplaySwitch solo hace falta si Windows ni siquiera los lista.
         Func<List<Monitor>, bool> allThere = l => active.All(p => Match(l, p.Monitor) != null);
-        var mons = TurnAllOn(allThere, log);
+        var mons = All();
+        if (!allThere(mons))
+        {
+            TurnAllOn(allThere, log);
+            mons = All();
+        }
         foreach (var p in active)
             if (Match(mons, p.Monitor) == null)
                 throw new Exception("No encuentro el monitor " + NameOf(cfg, p.Monitor) + ". ¿Está encendido y conectado?");
@@ -482,7 +503,7 @@ static class Display
             int r = Set(step.Key.Device, step.Value, step.Key == main ? Native.CDS_SET_PRIMARY : 0);
             if (r != 0) throw new Exception("Windows rechazó el cambio en " + step.Key.Device + " (código " + r + ").");
         }
-        foreach (var other in mons.Where(m => !used.Contains(m.Device)))
+        foreach (var other in mons.Where(m => m.Active && !used.Contains(m.Device)))
         {
             var off = NewMode();
             off.dmFields = Native.DM_POSITION | Native.DM_PELSWIDTH | Native.DM_PELSHEIGHT;
@@ -697,7 +718,7 @@ class MainForm : Form
             c = Config.Defaults(live);
             TrySave(c);
         }
-        else if (c.Remember(live)) TrySave(c);
+        else if (c.Remember(Display.All())) TrySave(c);
         return c;
     }
 
@@ -829,7 +850,7 @@ class MainForm : Form
     void OpenEditor()
     {
         var live = Display.Attached();
-        if (cfg.Remember(live)) TrySave(cfg);
+        if (cfg.Remember(Display.All())) TrySave(cfg);
         using (var ed = new EditorForm(cfg.Clone(), live))
         {
             ed.Icon = Icon;
