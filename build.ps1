@@ -10,6 +10,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 & $csc /nologo /target:winexe /optimize+ `
     "/win32icon:$root\src\MonitorSwitch.ico" `
+    "/win32manifest:$root\src\app.manifest" `
     /r:System.Web.Extensions.dll `
     "/out:$out\MonitorSwitch.exe" `
     "$root\src\MonitorSwitch.cs"

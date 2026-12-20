@@ -1,5 +1,5 @@
 ﻿// MonitorSwitch - modos de monitor configurables (se guardan en modos.json al lado del .exe)
-// Compilar en Windows: C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /win32icon:MonitorSwitch.ico /r:System.Web.Extensions.dll /out:MonitorSwitch.exe MonitorSwitch.cs
+// Compilar en Windows: C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /win32icon:MonitorSwitch.ico /win32manifest:app.manifest /r:System.Web.Extensions.dll /out:MonitorSwitch.exe MonitorSwitch.cs
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -11,6 +11,16 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using System.Reflection;
+
+[assembly: AssemblyTitle("MonitorSwitch")]
+[assembly: AssemblyProduct("MonitorSwitch")]
+[assembly: AssemblyDescription("Cambia entre modos de monitor con un clic")]
+[assembly: AssemblyCompany("alejandrodeveloper7")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 alejandrodeveloper7")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: ComVisible(false)]
 
 // ───────────────────────────── API de Windows ─────────────────────────────
 

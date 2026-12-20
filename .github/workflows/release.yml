@@ -22,7 +22,7 @@ jobs:
       - name: Empaquetar
         shell: pwsh
         run: |
-          Copy-Item src/MonitorSwitch.cs, src/MonitorSwitch.ico dist/
+          Copy-Item src/MonitorSwitch.cs, src/MonitorSwitch.ico, src/app.manifest dist/
           Compress-Archive -Path dist/* -DestinationPath MonitorSwitch.zip -Force
 
       - name: Publicar release
