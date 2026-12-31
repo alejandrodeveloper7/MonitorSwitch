@@ -19,6 +19,8 @@ class EditorForm : DialogForm
     Label empty;                  // instead of `detail` while there is no mode
     readonly ToolTip tips = new ToolTip();
     bool loading;
+    // Windows sends several messages for one change: the monitors are read once, when they stop coming.
+    readonly System.Windows.Forms.Timer settle = new System.Windows.Forms.Timer { Interval = 800 };
 
     public EditorForm(Config c, List<Monitor> liveMonitors)
     {
@@ -99,10 +101,27 @@ class EditorForm : DialogForm
         diag.Click += (s, e) => CopyDiagnostics();
         Foot(ClientSize.Height - S(46), save, CloseButton(cancel, DialogResult.Cancel), diag);
         CancelButton = cancel;
-        FormClosed += (s, e) => tips.Dispose();
+        settle.Tick += (s, e) => { settle.Stop(); UpdateMonitors(Display.Attached(), Display.All()); };
+        FormClosed += (s, e) => { settle.Dispose(); tips.Dispose(); };
 
         foreach (var m in cfg.Modes) list.Items.Add(DisplayName(m));
         if (list.Items.Count > 0) list.SelectedIndex = 0; else ShowSelected();
+    }
+
+    // A monitor plugged in, or awake, while the editor is open.
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if ((m.Msg == 0x007E || m.Msg == 0x0219) && !IsDisposed) { settle.Stop(); settle.Start(); }   // WM_DISPLAYCHANGE, WM_DEVICECHANGE
+    }
+
+    // Draws the rows again only when something changed: a list that is open would close.
+    public void UpdateMonitors(List<Monitor> attached, List<Monitor> all)
+    {
+        Func<List<Monitor>, string> ids = l => string.Join("|", l.Select(m => m.Id).OrderBy(x => x));
+        bool changed = cfg.Remember(all) | ids(attached) != ids(live);
+        live = attached;
+        if (changed) BuildRows(Current);
     }
 
     void DrawItem(object sender, DrawItemEventArgs e)

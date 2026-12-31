@@ -41,7 +41,7 @@ the base windows use `Native` for shadow, corners and dragging.
 It runs in another thread (`MainForm.InBackground`), and its progress comes back with `BeginInvoke`.
 
 ### Editing
-`EditorForm` gets a **copy** (`Config.Clone`). Save checks it (every mode with a name and one main monitor), drops the screens that are "Off", and
+`EditorForm` reads the monitors again when Windows says that something changed (`UpdateMonitors`). It gets a **copy** (`Config.Clone`). Save checks it (every mode with a name and one main monitor), drops the screens that are "Off", and
 the main window saves it and draws itself again. Cancel throws the copy away.
 
 ### Settings

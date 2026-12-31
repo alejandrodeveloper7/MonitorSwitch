@@ -62,6 +62,29 @@ static class Shots
 
     // The real app with the real monitors of this PC, only read: first start, Settings open and a change of language and color.
     // Dialogs block, so each step runs from a timer when its condition is met.
+    // A monitor that appears with the editor open gets its row, and what was chosen stays.
+    static void NewMonitor()
+    {
+        Look("en", "", "");
+        var c = Sample();
+        var all = c.Monitors.Select(i => new Monitor { Id = i.Id, Modes = i.Modes }).ToList();
+        c.Monitors.RemoveAt(2);
+        using (var f = new EditorForm(c, all.Take(2).ToList()))
+        {
+            Func<int> rows = () => Combos(f).Count() / 3;
+            var first = Combos(f).First();
+            f.UpdateMonitors(all.Take(2).ToList(), all.Take(2).ToList());
+            if (rows() != 2 || Combos(f).First() != first) throw new Exception("The rows changed without a new monitor");
+            Combos(f).Skip(1).First().SelectedIndex = 1;
+            f.UpdateMonitors(all.Take(2).ToList(), all);
+            if (rows() != 3) throw new Exception("The new monitor has no row");
+            if (Combos(f).Skip(1).First().SelectedIndex != 1) throw new Exception("The resolution chosen was lost");
+        }
+        Console.WriteLine("A new monitor appears in the open editor");
+    }
+
+    static IEnumerable<ComboBox> Combos(Control c) { return c.Controls.Cast<Control>().SelectMany(x => x is ComboBox ? new[] { (ComboBox)x } : Combos(x)); }
+
     static void Smoke()
     {
         Look("en", "", "");
@@ -142,6 +165,7 @@ static class Shots
         Shot("main-colors", () => new MainForm(Sample(), Status()));
         Shot("editor-colors", Editor);
         Shot("settings-colors", () => new SettingsForm(Sample(), () => { }));
+        NewMonitor();
         if (Environment.OSVersion.Platform == PlatformID.Win32NT) Smoke();
         return 0;
     }

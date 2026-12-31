@@ -65,3 +65,8 @@ In a window this narrow, the notice of a new version has a row of its own under 
 
 ### D-018 · Publish only when the version is raised
 Before, every push published a version, also one that only changed the documentation. Now the release needs a new number and its notes. **Replaces** part of D-009.
+
+### D-019 · The open editor listens to Windows for new monitors
+The monitors were only read when the editor opened, so one that woke up later was missing until it was opened again. Now `WM_DISPLAYCHANGE` and `WM_DEVICECHANGE` read them again,
+once, 800 ms after the last message. The rows are drawn again only if the monitors changed.
+**Rejected:** a button to refresh (nobody should need to know it) and asking every few seconds (work for nothing).
