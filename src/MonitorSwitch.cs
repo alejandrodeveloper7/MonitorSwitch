@@ -53,6 +53,7 @@ static class Native
     }
 
     public const int ATTACHED_TO_DESKTOP = 0x1, PRIMARY_DEVICE = 0x4, MIRRORING_DRIVER = 0x8;
+    public const int DISPLAY_DEVICE_ACTIVE = 0x1;   // en un monitor (hijo de la salida): es el que se está usando
     public const int EDD_GET_DEVICE_INTERFACE_NAME = 0x1;
     public const int DM_POSITION = 0x20, DM_BITSPERPEL = 0x40000, DM_PELSWIDTH = 0x80000,
                      DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000;
@@ -118,6 +119,14 @@ static class Native
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string monitorDevicePath;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DC_SOURCE_DEVICE_NAME
+    {
+        public uint type, size; public LUID adapterId; public uint id;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string viewGdiDeviceName;   // \\.\DISPLAY1
+    }
+
+    public const uint DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
     public const uint QDC_ALL_PATHS = 0x1;
     public const uint DISPLAYCONFIG_PATH_ACTIVE = 0x1;
     public const uint DISPLAYCONFIG_PATH_MODE_IDX_INVALID = 0xFFFFFFFF;
@@ -134,6 +143,8 @@ static class Native
     public static extern int SetDisplayConfig(uint numPaths, [In] DC_PATH_INFO[] paths, uint numModes, [In] DC_MODE_INFO[] modes, uint flags);
     [DllImport("user32.dll")]
     public static extern int DisplayConfigGetDeviceInfo(ref DC_TARGET_DEVICE_NAME request);
+    [DllImport("user32.dll")]
+    public static extern int DisplayConfigGetDeviceInfo(ref DC_SOURCE_DEVICE_NAME request);
 }
 
 // ───────────────────────────── Datos (modos.json) ─────────────────────────────
@@ -342,33 +353,81 @@ public class Monitor
 
     public string DefaultName()
     {
-        string max = Modes.Count > 0 ? Modes[0].Split(new[] { '@' })[0].Replace("x", "×") : W + "×" + H;
+        string max = Modes.Count > 0 ? Modes[0].Split(new[] { '@' })[0].Replace("x", "×") : (W > 0 ? W + "×" + H : null);
         string d = string.IsNullOrEmpty(Desc) || Desc.StartsWith("Generic") ? "Monitor" : Desc;
-        return d + " " + max + (string.IsNullOrEmpty(Model) ? "" : " (" + Model + ")");
+        return d + (max != null ? " " + max : "") + (string.IsNullOrEmpty(Model) ? "" : " (" + Model + ")");
     }
 }
 
 static class Display
 {
     // Monitores que forman parte del escritorio ahora mismo.
-    public static List<Monitor> Attached() { return Enumerate(false); }
+    public static List<Monitor> Attached() { return Enumerate(); }
 
-    // Todos los monitores conectados, también los que están fuera del escritorio (Active = false).
-    // Los que la API antigua no ve (salidas desactivadas) se añaden desde CCD, sin Device ni modos conocidos.
+
+    // Solo las salidas activas. Qué monitor hay en cada una lo dice CCD (fuente → \\.\DISPLAYn):
+    // la API antigua puede devolver como "monitor 0" otro monitor que no es el que se ve (L-009).
+    static List<Monitor> Enumerate()
+    {
+        var byGdi = new Dictionary<string, Ccd.Target>(StringComparer.OrdinalIgnoreCase);
+        try { foreach (var t in Ccd.Targets()) if (t.Active && t.GdiName != null) byGdi[t.GdiName] = t; }
+        catch (Exception ex) { Program.Log(ex); }
+
+        var list = new List<Monitor>();
+        for (int i = 0; ; i++)
+        {
+            var dd = new Native.DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd);
+            if (!Native.EnumDisplayDevices(null, i, ref dd, 0)) break;
+            if ((dd.StateFlags & Native.MIRRORING_DRIVER) != 0) continue;
+            if ((dd.StateFlags & Native.ATTACHED_TO_DESKTOP) == 0) continue;
+
+            var dm = NewMode();
+            if (!Native.EnumDisplaySettings(dd.DeviceName, Native.ENUM_CURRENT_SETTINGS, ref dm)) continue;
+            var m = new Monitor
+            {
+                Device = dd.DeviceName, Active = true,
+                Primary = (dd.StateFlags & Native.PRIMARY_DEVICE) != 0,
+                X = dm.dmPositionX, Y = dm.dmPositionY, W = dm.dmPelsWidth, H = dm.dmPelsHeight, Hz = dm.dmDisplayFrequency,
+                Modes = ListModes(dd.DeviceName)
+            };
+
+            Ccd.Target ct;
+            if (byGdi.TryGetValue(dd.DeviceName, out ct))
+            {
+                m.Id = ct.Path; m.Desc = ct.FriendlyName;
+            }
+            else
+            {
+                // Sin CCD: el monitor marcado como activo en esa salida, o el primero si ninguno lo está.
+                Native.DISPLAY_DEVICE? pick = null;
+                for (int j = 0; ; j++)
+                {
+                    var mon = new Native.DISPLAY_DEVICE(); mon.cb = Marshal.SizeOf(mon);
+                    if (!Native.EnumDisplayDevices(dd.DeviceName, j, ref mon, Native.EDD_GET_DEVICE_INTERFACE_NAME)) break;
+                    if (string.IsNullOrEmpty(mon.DeviceID)) continue;
+                    if (pick == null || (mon.StateFlags & Native.DISPLAY_DEVICE_ACTIVE) != 0 && (pick.Value.StateFlags & Native.DISPLAY_DEVICE_ACTIVE) == 0)
+                        pick = mon;
+                }
+                if (pick != null) { m.Id = pick.Value.DeviceID; m.Desc = pick.Value.DeviceString; }
+            }
+            if (string.IsNullOrEmpty(m.Id)) m.Id = dd.DeviceName;
+            var parts = m.Id.Split(new[] { '#' });
+            if (parts.Length > 1) m.Model = parts[1];
+            list.Add(m);
+        }
+        return list;
+    }
+
+    // Los activos y, además, los conectados pero desactivados, que solo se ven con CCD (Device = null, Active = false).
+    // Se activan con Ccd.Activate (D-014).
     public static List<Monitor> All()
     {
-        var list = Enumerate(true);
+        var list = Enumerate();
         List<Ccd.Target> targets;
         try { targets = Ccd.Targets(); } catch (Exception ex) { Program.Log(ex); return list; }
         foreach (var t in targets)
         {
-            var known = list.FirstOrDefault(m => SameId(m.Id, t.Path));
-            if (known != null)
-            {
-                if (!string.IsNullOrEmpty(t.FriendlyName)) known.Desc = t.FriendlyName;
-                continue;
-            }
-            if (t.Active) continue;   // activo pero sin coincidencia: no inventar un monitor duplicado
+            if (t.Active || list.Any(m => SameId(m.Id, t.Path))) continue;
             var parts = t.Path.Split(new[] { '#' });
             list.Add(new Monitor
             {
@@ -379,48 +438,6 @@ static class Display
         return list;
     }
 
-    static List<Monitor> Enumerate(bool includeDetached)
-    {
-        var list = new List<Monitor>();
-        for (int i = 0; ; i++)
-        {
-            var dd = new Native.DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd);
-            if (!Native.EnumDisplayDevices(null, i, ref dd, 0)) break;
-            if ((dd.StateFlags & Native.MIRRORING_DRIVER) != 0) continue;
-            bool active = (dd.StateFlags & Native.ATTACHED_TO_DESKTOP) != 0;
-            if (!active && !includeDetached) continue;
-
-            var mon = new Native.DISPLAY_DEVICE(); mon.cb = Marshal.SizeOf(mon);
-            bool hasMonitor = Native.EnumDisplayDevices(dd.DeviceName, 0, ref mon, Native.EDD_GET_DEVICE_INTERFACE_NAME)
-                && !string.IsNullOrEmpty(mon.DeviceID);
-            // Una salida de la gráfica sin monitor conectado no interesa.
-            if (!active && !hasMonitor) continue;
-
-            var m = new Monitor
-            {
-                Device = dd.DeviceName,
-                Active = active,
-                Primary = (dd.StateFlags & Native.PRIMARY_DEVICE) != 0,
-                Modes = ListModes(dd.DeviceName)
-            };
-            if (active)
-            {
-                var dm = NewMode();
-                if (!Native.EnumDisplaySettings(dd.DeviceName, Native.ENUM_CURRENT_SETTINGS, ref dm)) continue;
-                m.X = dm.dmPositionX; m.Y = dm.dmPositionY; m.W = dm.dmPelsWidth; m.H = dm.dmPelsHeight; m.Hz = dm.dmDisplayFrequency;
-            }
-            if (hasMonitor)
-            {
-                m.Id = mon.DeviceID;                          // \\?\DISPLAY#ABC1234#5&xxxx&0&UID1234#{...}
-                m.Desc = mon.DeviceString;
-                var parts = mon.DeviceID.Split(new[] { '#' });
-                if (parts.Length > 1) m.Model = parts[1];
-            }
-            if (string.IsNullOrEmpty(m.Id)) m.Id = dd.DeviceName;
-            list.Add(m);
-        }
-        return list;
-    }
 
     // Texto con todo lo que Windows cuenta de los monitores, para pegarlo en una incidencia.
     public static string Diagnostics()
@@ -745,6 +762,7 @@ static class Ccd
         public string Path;           // \\?\DISPLAY#ABC1234#...#{e6f07b5f-...}, igual que Monitor.Id
         public string FriendlyName;   // nombre del EDID, p. ej. "Desk 27"
         public bool Active;
+        public string GdiName;        // \\.\DISPLAYn de la fuente, solo si está activo
         public Native.LUID Adapter;
         public uint TargetId;
     }
@@ -765,6 +783,16 @@ static class Ccd
             Array.Resize(ref modes, (int)nm);
             return;
         }
+    }
+
+    static string SourceName(Native.DC_PATH_SOURCE_INFO src)
+    {
+        var n = new Native.DC_SOURCE_DEVICE_NAME();
+        n.type = Native.DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        n.size = (uint)Marshal.SizeOf(typeof(Native.DC_SOURCE_DEVICE_NAME));
+        n.adapterId = src.adapterId;
+        n.id = src.id;
+        return Native.DisplayConfigGetDeviceInfo(ref n) == 0 ? n.viewGdiDeviceName : null;
     }
 
     static bool SameTarget(Native.DC_PATH_TARGET_INFO a, Native.LUID adapter, uint id)
@@ -813,7 +841,11 @@ static class Ccd
             string key = Key(p.targetInfo.adapterId, p.targetInfo.id);
             bool active = (p.flags & Native.DISPLAYCONFIG_PATH_ACTIVE) != 0;
             Target t;
-            if (byKey.TryGetValue(key, out t)) { t.Active |= active; continue; }
+            if (byKey.TryGetValue(key, out t))
+            {
+                if (active && !t.Active) { t.Active = true; t.GdiName = SourceName(p.sourceInfo); }
+                continue;
+            }
             var name = new Native.DC_TARGET_DEVICE_NAME();
             name.type = Native.DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
             name.size = (uint)Marshal.SizeOf(typeof(Native.DC_TARGET_DEVICE_NAME));
@@ -823,7 +855,8 @@ static class Ccd
             byKey[key] = new Target
             {
                 Path = name.monitorDevicePath, FriendlyName = name.monitorFriendlyDeviceName,
-                Active = active, Adapter = p.targetInfo.adapterId, TargetId = p.targetInfo.id
+                Active = active, GdiName = active ? SourceName(p.sourceInfo) : null,
+                Adapter = p.targetInfo.adapterId, TargetId = p.targetInfo.id
             };
         }
         return byKey.Values.ToList();
