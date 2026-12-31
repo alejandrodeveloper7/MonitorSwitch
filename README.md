@@ -19,7 +19,7 @@
 
 - **Per monitor, per mode:** main, left, right, above, below or off, plus resolution and refresh rate. Monitors placed on a side are centered on the main one, and several on the same side are lined up outwards.
 - **"Copy what I have now"** creates a mode from your current Windows setup, the quickest way to add one.
-- **Monitors that are off:** once MonitorSwitch has seen a monitor, it stays in the editor even while it is disabled in Windows, and it is turned back on when a mode needs it. A monitor that was already disabled the first time may not show up: turn it on once (`Win`+`P` → Extend) and open the editor.
+- **Disabled monitors too:** every connected monitor shows up in the editor, even if it is disabled in Windows, and it is turned back on when a mode needs it.
 - **Recognizes each monitor** by its hardware ID, so modes keep working when Windows renumbers the displays.
 - **Borderless window** that you drag from any empty spot. Press `Esc` to close it.
 - **Portable:** your modes live in `modos.json` next to the .exe, readable and editable by hand. If that folder isn't writable, they go to `%APPDATA%\MonitorSwitch`.

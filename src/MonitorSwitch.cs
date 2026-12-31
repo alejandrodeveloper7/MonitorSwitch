@@ -75,6 +75,65 @@ static class Native
     public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    // ── API CCD (QueryDisplayConfig / SetDisplayConfig): ve y activa cualquier salida conectada ──
+    [StructLayout(LayoutKind.Sequential)] public struct LUID { public uint LowPart; public int HighPart; }
+    [StructLayout(LayoutKind.Sequential)] public struct DC_RATIONAL { public uint Numerator, Denominator; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DC_PATH_SOURCE_INFO { public LUID adapterId; public uint id; public uint modeInfoIdx; public uint statusFlags; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DC_PATH_TARGET_INFO
+    {
+        public LUID adapterId; public uint id; public uint modeInfoIdx;
+        public uint outputTechnology, rotation, scaling;
+        public DC_RATIONAL refreshRate;
+        public uint scanLineOrdering;
+        public int targetAvailable;          // BOOL
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DC_PATH_INFO { public DC_PATH_SOURCE_INFO sourceInfo; public DC_PATH_TARGET_INFO targetInfo; public uint flags; }
+
+    // DISPLAYCONFIG_MODE_INFO: 64 bytes. Solo se pasa tal cual a SetDisplayConfig, no se interpreta.
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
+    public struct DC_MODE_INFO
+    {
+        [FieldOffset(0)] public uint infoType;
+        [FieldOffset(4)] public uint id;
+        [FieldOffset(8)] public LUID adapterId;
+        [FieldOffset(16)] public ulong raw;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DC_TARGET_DEVICE_NAME
+    {
+        public uint type, size; public LUID adapterId; public uint id;      // DISPLAYCONFIG_DEVICE_INFO_HEADER
+        public uint flags, outputTechnology;
+        public ushort edidManufactureId, edidProductCodeId;
+        public uint connectorInstance;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string monitorFriendlyDeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string monitorDevicePath;
+    }
+
+    public const uint QDC_ALL_PATHS = 0x1;
+    public const uint DISPLAYCONFIG_PATH_ACTIVE = 0x1;
+    public const uint DISPLAYCONFIG_PATH_MODE_IDX_INVALID = 0xFFFFFFFF;
+    public const uint DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
+    public const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x20, SDC_APPLY = 0x80,
+                      SDC_SAVE_TO_DATABASE = 0x200, SDC_ALLOW_CHANGES = 0x400;
+
+    [DllImport("user32.dll")]
+    public static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPaths, out uint numModes);
+    [DllImport("user32.dll")]
+    public static extern int QueryDisplayConfig(uint flags, ref uint numPaths, [Out] DC_PATH_INFO[] paths,
+        ref uint numModes, [Out] DC_MODE_INFO[] modes, IntPtr currentTopologyId);
+    [DllImport("user32.dll")]
+    public static extern int SetDisplayConfig(uint numPaths, [In] DC_PATH_INFO[] paths, uint numModes, [In] DC_MODE_INFO[] modes, uint flags);
+    [DllImport("user32.dll")]
+    public static extern int DisplayConfigGetDeviceInfo(ref DC_TARGET_DEVICE_NAME request);
 }
 
 // ───────────────────────────── Datos (modos.json) ─────────────────────────────
@@ -172,7 +231,7 @@ public class Config
         return c;
     }
 
-    public MonitorInfo FindInfo(string id) { return Monitores.FirstOrDefault(m => m.Id == id); }
+    public MonitorInfo FindInfo(string id) { return Monitores.FirstOrDefault(m => Display.SameId(m.Id, id)); }
 
     // Guarda los monitores que se ven ahora, con lo que admiten, para poder editarlos aunque estén apagados.
     public bool Remember(List<Monitor> live)
@@ -295,7 +354,30 @@ static class Display
     public static List<Monitor> Attached() { return Enumerate(false); }
 
     // Todos los monitores conectados, también los que están fuera del escritorio (Active = false).
-    public static List<Monitor> All() { return Enumerate(true); }
+    // Los que la API antigua no ve (salidas desactivadas) se añaden desde CCD, sin Device ni modos conocidos.
+    public static List<Monitor> All()
+    {
+        var list = Enumerate(true);
+        List<Ccd.Target> targets;
+        try { targets = Ccd.Targets(); } catch (Exception ex) { Program.Log(ex); return list; }
+        foreach (var t in targets)
+        {
+            var known = list.FirstOrDefault(m => SameId(m.Id, t.Path));
+            if (known != null)
+            {
+                if (!string.IsNullOrEmpty(t.FriendlyName)) known.Desc = t.FriendlyName;
+                continue;
+            }
+            if (t.Active) continue;   // activo pero sin coincidencia: no inventar un monitor duplicado
+            var parts = t.Path.Split(new[] { '#' });
+            list.Add(new Monitor
+            {
+                Device = null, Active = false, Id = t.Path, Desc = t.FriendlyName,
+                Model = parts.Length > 1 ? parts[1] : null
+            });
+        }
+        return list;
+    }
 
     static List<Monitor> Enumerate(bool includeDetached)
     {
@@ -472,9 +554,12 @@ static class Display
     }
 
     // Empareja el monitor guardado con uno real: por Id exacto, y si no, por modelo.
+    // Los Id de la API antigua y de CCD tienen el mismo formato, pero pueden diferir en mayúsculas.
+    public static bool SameId(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
     static Monitor Match(List<Monitor> live, string id)
     {
-        var exact = live.FirstOrDefault(m => m.Id == id);
+        var exact = live.FirstOrDefault(m => SameId(m.Id, id));
         if (exact != null) return exact;
         var parts = (id ?? "").Split(new[] { '#' });
         if (parts.Length < 2) return null;
@@ -488,18 +573,43 @@ static class Display
         var mainP = active.FirstOrDefault(p => p.Posicion == "Principal");
         if (mainP == null) throw new Exception("El modo " + modo.Nombre + " no tiene monitor principal. Ponle uno en el editor.");
 
-        // Se buscan también los monitores que están fuera del escritorio: se encienden al darles
-        // posición y resolución. DisplaySwitch solo hace falta si Windows ni siquiera los lista.
-        Func<List<Monitor>, bool> allThere = l => active.All(p => Match(l, p.Monitor) != null);
+        // Monitores desactivados:
+        //  - si la API antigua los lista (tienen Device), se activan solos al darles posición y resolución;
+        //  - si solo los ve CCD (Device null), se activan antes con Ccd.Activate;
+        //  - DisplaySwitch queda como último recurso, si ni así aparecen.
         var mons = All();
+        var toActivate = active.Select(p => Match(mons, p.Monitor)).Where(m => m != null && m.Device == null).Select(m => m.Id).ToList();
+        if (toActivate.Count > 0)
+        {
+            log("Activando monitores desactivados...");
+            try { Ccd.Activate(toActivate); } catch (Exception ex) { Program.Log(ex); }
+            WaitFor(l => toActivate.All(id => Match(l, id) != null), 5000);
+            Thread.Sleep(500);
+            mons = All();
+        }
+        Func<List<Monitor>, bool> allThere = l => active.All(p => { var m = Match(l, p.Monitor); return m != null && m.Device != null; });
         if (!allThere(mons))
         {
             TurnAllOn(allThere, log);
             mons = All();
         }
         foreach (var p in active)
-            if (Match(mons, p.Monitor) == null)
+        {
+            var m = Match(mons, p.Monitor);
+            if (m == null || m.Device == null)
                 throw new Exception("No encuentro el monitor " + NameOf(cfg, p.Monitor) + ". ¿Está encendido y conectado?");
+        }
+
+        // Un monitor que aún no se había visto activo no tiene resolución elegida: se usa la máxima que admite.
+        active = active.Select(p =>
+        {
+            if (p.Ancho > 0 && p.Alto > 0 && p.Hz > 0) return p;
+            var m = Match(mons, p.Monitor);
+            var q = new Pantalla { Monitor = p.Monitor, Posicion = p.Posicion };
+            if (m.Modes.Count > 0) Monitor.ParseKey(m.Modes[0], out q.Ancho, out q.Alto, out q.Hz);
+            return q;
+        }).ToList();
+        mainP = active.First(p => p.Posicion == "Principal");
 
         // Calcula la posición de cada monitor respecto al principal, centrado en su lado.
         var main = Match(mons, mainP.Monitor);
@@ -583,6 +693,111 @@ static class Display
             modo.Pantallas.Add(new Pantalla { Monitor = m.Id, Posicion = pos, Ancho = m.W, Alto = m.H, Hz = m.Hz });
         }
         return modo;
+    }
+}
+
+// Salidas de vídeo vistas con la API CCD. Solo se usa para lo que la API antigua no puede:
+// ver monitores conectados pero desactivados y activarlos (D-014).
+static class Ccd
+{
+    public class Target
+    {
+        public string Path;           // \\?\DISPLAY#ABC1234#...#{e6f07b5f-...}, igual que Monitor.Id
+        public string FriendlyName;   // nombre del EDID, p. ej. "Desk 27"
+        public bool Active;
+        public Native.LUID Adapter;
+        public uint TargetId;
+    }
+
+    static void Query(out Native.DC_PATH_INFO[] paths, out Native.DC_MODE_INFO[] modes)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            uint np, nm;
+            int r = Native.GetDisplayConfigBufferSizes(Native.QDC_ALL_PATHS, out np, out nm);
+            if (r != 0) throw new Exception("GetDisplayConfigBufferSizes falló (código " + r + ").");
+            paths = new Native.DC_PATH_INFO[np];
+            modes = new Native.DC_MODE_INFO[nm];
+            r = Native.QueryDisplayConfig(Native.QDC_ALL_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero);
+            if (r == 122 && attempt < 3) continue;            // ERROR_INSUFFICIENT_BUFFER: cambió algo, repetir
+            if (r != 0) throw new Exception("QueryDisplayConfig falló (código " + r + ").");
+            Array.Resize(ref paths, (int)np);
+            Array.Resize(ref modes, (int)nm);
+            return;
+        }
+    }
+
+    static bool SameTarget(Native.DC_PATH_TARGET_INFO a, Native.LUID adapter, uint id)
+    {
+        return a.adapterId.LowPart == adapter.LowPart && a.adapterId.HighPart == adapter.HighPart && a.id == id;
+    }
+
+    static string Key(Native.LUID adapter, uint id) { return adapter.HighPart + ":" + adapter.LowPart + ":" + id; }
+
+    // Cada monitor conectado una sola vez, esté activo o no.
+    public static List<Target> Targets()
+    {
+        Native.DC_PATH_INFO[] paths; Native.DC_MODE_INFO[] modes;
+        Query(out paths, out modes);
+        var byKey = new Dictionary<string, Target>();
+        foreach (var p in paths)
+        {
+            if (p.targetInfo.targetAvailable == 0) continue;
+            string key = Key(p.targetInfo.adapterId, p.targetInfo.id);
+            bool active = (p.flags & Native.DISPLAYCONFIG_PATH_ACTIVE) != 0;
+            Target t;
+            if (byKey.TryGetValue(key, out t)) { t.Active |= active; continue; }
+            var name = new Native.DC_TARGET_DEVICE_NAME();
+            name.type = Native.DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            name.size = (uint)Marshal.SizeOf(typeof(Native.DC_TARGET_DEVICE_NAME));
+            name.adapterId = p.targetInfo.adapterId;
+            name.id = p.targetInfo.id;
+            if (Native.DisplayConfigGetDeviceInfo(ref name) != 0 || string.IsNullOrEmpty(name.monitorDevicePath)) continue;
+            byKey[key] = new Target
+            {
+                Path = name.monitorDevicePath, FriendlyName = name.monitorFriendlyDeviceName,
+                Active = active, Adapter = p.targetInfo.adapterId, TargetId = p.targetInfo.id
+            };
+        }
+        return byKey.Values.ToList();
+    }
+
+    // Activa esos monitores sin tocar los que ya están activos. Windows les da una resolución y una
+    // posición provisionales; después Display.Apply las cambia por las del modo.
+    public static void Activate(List<string> ids)
+    {
+        Native.DC_PATH_INFO[] paths; Native.DC_MODE_INFO[] modes;
+        Query(out paths, out modes);
+        var targets = Targets();
+        var result = paths.Where(p => (p.flags & Native.DISPLAYCONFIG_PATH_ACTIVE) != 0).ToList();
+        var usedSources = new HashSet<string>(result.Select(p => Key(p.sourceInfo.adapterId, p.sourceInfo.id)));
+        var usedTargets = new HashSet<string>(result.Select(p => Key(p.targetInfo.adapterId, p.targetInfo.id)));
+
+        foreach (var id in ids)
+        {
+            var t = targets.FirstOrDefault(x => Display.SameId(x.Path, id));
+            if (t == null || usedTargets.Contains(Key(t.Adapter, t.TargetId))) continue;
+            // Una ruta libre hacia ese monitor: misma salida, y una fuente de la gráfica que nadie use.
+            foreach (var p in paths)
+            {
+                if (!SameTarget(p.targetInfo, t.Adapter, t.TargetId) || p.targetInfo.targetAvailable == 0) continue;
+                string src = Key(p.sourceInfo.adapterId, p.sourceInfo.id);
+                if (usedSources.Contains(src)) continue;
+                var np = p;
+                np.flags |= Native.DISPLAYCONFIG_PATH_ACTIVE;
+                np.sourceInfo.modeInfoIdx = Native.DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                np.targetInfo.modeInfoIdx = Native.DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                result.Add(np);
+                usedSources.Add(src);
+                usedTargets.Add(Key(t.Adapter, t.TargetId));
+                break;
+            }
+        }
+        if (result.Count == paths.Count(p => (p.flags & Native.DISPLAYCONFIG_PATH_ACTIVE) != 0)) return;   // nada que activar
+
+        int r = Native.SetDisplayConfig((uint)result.Count, result.ToArray(), (uint)modes.Length, modes,
+            Native.SDC_APPLY | Native.SDC_USE_SUPPLIED_DISPLAY_CONFIG | Native.SDC_ALLOW_CHANGES | Native.SDC_SAVE_TO_DATABASE);
+        if (r != 0) throw new Exception("Windows no ha dejado activar el monitor (SetDisplayConfig, código " + r + ").");
     }
 }
 
@@ -1247,7 +1462,7 @@ class EditorForm : Form
             Action fillHz = () =>
             {
                 hz.Items.Clear();
-                if (res.SelectedIndex < 0) return;
+                if (res.SelectedIndex < 0 || res.SelectedIndex >= resList.Count) return;
                 string r = resList[res.SelectedIndex];
                 foreach (var s in mi.Modos.Where(s => s.Split(new[] { '@' })[0] == r)) hz.Items.Add(s.Split(new[] { '@' })[1]);
             };
@@ -1259,7 +1474,7 @@ class EditorForm : Form
                 var cur = modo.Pantallas.FirstOrDefault(x => x.Monitor == mi.Id);
                 if (cur == null) { cur = new Pantalla { Monitor = mi.Id }; modo.Pantallas.Add(cur); }
                 cur.Posicion = ps;
-                if (res.SelectedIndex >= 0)
+                if (res.SelectedIndex >= 0 && res.SelectedIndex < resList.Count)
                 {
                     var wh = resList[res.SelectedIndex].Split(new[] { 'x' });
                     cur.Ancho = int.Parse(wh[0]); cur.Alto = int.Parse(wh[1]);
@@ -1270,7 +1485,7 @@ class EditorForm : Form
                 if (ps == "Principal")
                     foreach (var o in modo.Pantallas.Where(x => x != cur && x.Posicion == "Principal")) o.Posicion = "Izquierda";
                 bool active = ps != "Apagado";
-                res.Enabled = hz.Enabled = active;
+                res.Enabled = hz.Enabled = active && resList.Count > 0;
             };
 
             loading = true;
@@ -1283,7 +1498,9 @@ class EditorForm : Form
             int hi = hz.Items.IndexOf(hz0.ToString());
             if (hi < 0 && hz.Items.Count > 0) hi = 0;
             hz.SelectedIndex = hi;
-            res.Enabled = hz.Enabled = (string)pos.SelectedItem != "Apagado";
+            // Monitor que nunca se ha visto activo: no se saben sus resoluciones, se usará la máxima.
+            if (resList.Count == 0) { res.Items.Add("La máxima"); res.SelectedIndex = 0; }
+            res.Enabled = hz.Enabled = (string)pos.SelectedItem != "Apagado" && resList.Count > 0;
             loading = false;
 
             pos.SelectedIndexChanged += (s, e) =>
