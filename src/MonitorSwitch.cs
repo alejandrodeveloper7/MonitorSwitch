@@ -422,6 +422,46 @@ static class Display
         return list;
     }
 
+    // Texto con todo lo que Windows cuenta de los monitores, para pegarlo en una incidencia.
+    public static string Diagnostics()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("MonitorSwitch " + Application.ProductVersion + " · " + Environment.OSVersion.VersionString);
+        sb.AppendLine();
+        sb.AppendLine("== API antigua (EnumDisplayDevices) ==");
+        for (int i = 0; ; i++)
+        {
+            var dd = new Native.DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd);
+            if (!Native.EnumDisplayDevices(null, i, ref dd, 0)) break;
+            sb.AppendFormat("{0}  \"{1}\"  flags=0x{2:X}", dd.DeviceName, dd.DeviceString, dd.StateFlags).AppendLine();
+            var cur = NewMode();
+            if (Native.EnumDisplaySettings(dd.DeviceName, Native.ENUM_CURRENT_SETTINGS, ref cur))
+                sb.AppendFormat("    ahora: {0}x{1}@{2} en ({3},{4})", cur.dmPelsWidth, cur.dmPelsHeight, cur.dmDisplayFrequency, cur.dmPositionX, cur.dmPositionY).AppendLine();
+            var modes = ListModes(dd.DeviceName);
+            sb.AppendFormat("    modos: {0}{1}", modes.Count, modes.Count > 0 ? "  (máx. " + modes[0] + ")" : "").AppendLine();
+            for (int j = 0; ; j++)
+            {
+                var mon = new Native.DISPLAY_DEVICE(); mon.cb = Marshal.SizeOf(mon);
+                if (!Native.EnumDisplayDevices(dd.DeviceName, j, ref mon, Native.EDD_GET_DEVICE_INTERFACE_NAME)) break;
+                sb.AppendFormat("    monitor {0}: \"{1}\" flags=0x{2:X} {3}", j, mon.DeviceString, mon.StateFlags, mon.DeviceID).AppendLine();
+            }
+        }
+        sb.AppendLine();
+        sb.AppendLine("== API CCD (QueryDisplayConfig) ==");
+        try { sb.Append(Ccd.Dump()); } catch (Exception ex) { sb.AppendLine("error: " + ex.Message); }
+        sb.AppendLine();
+        sb.AppendLine("== Lo que ve la app (Display.All) ==");
+        try
+        {
+            foreach (var m in All())
+                sb.AppendFormat("{0} activo={1} principal={2} device={3} {4}x{5}@{6} máx={7} desc=\"{8}\" id={9}",
+                    m.Model, m.Active, m.Primary, m.Device ?? "-", m.W, m.H, m.Hz,
+                    m.Modes.Count > 0 ? m.Modes[0] : "-", m.Desc, m.Id).AppendLine();
+        }
+        catch (Exception ex) { sb.AppendLine("error: " + ex.Message); }
+        return sb.ToString();
+    }
+
     static List<string> ListModes(string device)
     {
         var set = new HashSet<string>();
@@ -733,6 +773,33 @@ static class Ccd
     }
 
     static string Key(Native.LUID adapter, uint id) { return adapter.HighPart + ":" + adapter.LowPart + ":" + id; }
+
+    // Todas las rutas, también las de salidas sin monitor, para el diagnóstico.
+    public static string Dump()
+    {
+        Native.DC_PATH_INFO[] paths; Native.DC_MODE_INFO[] modes;
+        Query(out paths, out modes);
+        var sb = new StringBuilder();
+        sb.AppendLine("rutas: " + paths.Length + ", modos: " + modes.Length);
+        var seen = new HashSet<string>();
+        foreach (var p in paths)
+        {
+            string key = Key(p.targetInfo.adapterId, p.targetInfo.id);
+            bool active = (p.flags & Native.DISPLAYCONFIG_PATH_ACTIVE) != 0;
+            if (!active && !seen.Add(key)) continue;
+            if (active) seen.Add(key);
+            var name = new Native.DC_TARGET_DEVICE_NAME();
+            name.type = Native.DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            name.size = (uint)Marshal.SizeOf(typeof(Native.DC_TARGET_DEVICE_NAME));
+            name.adapterId = p.targetInfo.adapterId;
+            name.id = p.targetInfo.id;
+            int r = Native.DisplayConfigGetDeviceInfo(ref name);
+            sb.AppendFormat("target {0} fuente {1} activa={2} disponible={3} tech={4} nombre=\"{5}\" ruta={6}{7}",
+                key, p.sourceInfo.id, active, p.targetInfo.targetAvailable != 0, p.targetInfo.outputTechnology,
+                r == 0 ? name.monitorFriendlyDeviceName : "", r == 0 ? name.monitorDevicePath : "", r == 0 ? "" : " (error " + r + ")").AppendLine();
+        }
+        return sb.ToString();
+    }
 
     // Cada monitor conectado una sola vez, esté activo o no.
     public static List<Target> Targets()
@@ -1328,6 +1395,21 @@ class EditorForm : Form
         };
         confirm.CheckedChanged += (s, e) => cfg.Confirmar = confirm.Checked;
         Controls.Add(confirm);
+
+        var diag = Theme.FlatButton("Copiar diagnóstico", k);
+        diag.Font = new Font("Segoe UI", 9F);
+        diag.Width = S(150); diag.Location = new Point(S(330), ClientSize.Height - S(46));
+        diag.Click += (s, e) =>
+        {
+            try
+            {
+                Clipboard.SetText(Display.Diagnostics());
+                MessageBox.Show(this, "Copiado. Pégalo donde te lo pidan, por ejemplo en una incidencia de GitHub.", "MonitorSwitch",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "MonitorSwitch", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        };
+        Controls.Add(diag);
 
         var cancel = Theme.FlatButton("Cancelar", k);
         cancel.Width = S(110); cancel.Location = new Point(save.Left - S(8) - S(110), save.Top);
