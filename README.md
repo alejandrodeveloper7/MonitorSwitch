@@ -11,7 +11,7 @@
 ## Highlights
 
 - **One button per setup.** Work, gaming, movie night: make as many modes as you like and give each one a name and a color.
-- **Starts from what you have.** On first launch it only reads your monitors and creates two modes: *Current*, your setup as it is now, and *Main only*, the main display alone at its highest resolution. It changes nothing until you click.
+- **Starts from what you have.** On first launch it only reads your monitors and creates *Main only*, the main display alone at its highest resolution, plus *Current*, your setup as it is now, when more than one screen is on. It changes nothing until you click.
 - **Safe to try.** After every switch it asks whether to keep the new setup. If you don't answer, for example because the screen went black, it goes back on its own after 15 seconds, just like Windows does.
 - **Only what your monitors support.** The editor lists the real resolutions and refresh rates of each monitor, so you can't pick one it can't show.
 
@@ -19,7 +19,7 @@
 
 - **Per monitor, per mode:** main, left, right, above, below or off, plus resolution and refresh rate. Monitors placed on a side are centered on the main one, and several on the same side are lined up outwards.
 - **"Copy what I have now"** creates a mode from your current Windows setup, the quickest way to add one.
-- **Monitors that are off:** monitors that are connected but disabled in Windows still show up in the editor and are turned back on when a mode needs them.
+- **Monitors that are off:** once MonitorSwitch has seen a monitor, it stays in the editor even while it is disabled in Windows, and it is turned back on when a mode needs it. A monitor that was already disabled the first time may not show up: turn it on once (`Win`+`P` → Extend) and open the editor.
 - **Recognizes each monitor** by its hardware ID, so modes keep working when Windows renumbers the displays.
 - **Borderless window** that you drag from any empty spot. Press `Esc` to close it.
 - **Portable:** your modes live in `modos.json` next to the .exe, readable and editable by hand. If that folder isn't writable, they go to `%APPDATA%\MonitorSwitch`.
