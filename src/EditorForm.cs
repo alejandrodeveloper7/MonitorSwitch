@@ -16,6 +16,7 @@ class EditorForm : DialogForm
     Button colorBtn;
     Panel rowsPanel;
     Panel detail;
+    Label empty;                  // instead of `detail` while there is no mode
     readonly ToolTip tips = new ToolTip();
     bool loading;
 
@@ -46,6 +47,7 @@ class EditorForm : DialogForm
         // Right column: the chosen mode
         detail = new Panel { Location = new Point(S(236), S(16)), Size = new Size(S(508), S(360)) };
         Controls.Add(detail);
+        empty = AddLabel(T.Get("noModeYet"), S(236), S(20), 10, Theme.Dim, false, S(500));
 
         detail.Controls.Add(new Label { Text = T.Get("name"), ForeColor = Theme.Dim, AutoSize = true, Location = new Point(0, S(4)) });
         nameBox = new TextBox
@@ -205,7 +207,8 @@ class EditorForm : DialogForm
     {
         if (loading) return;
         var m = Current;
-        detail.Enabled = m != null;
+        detail.Visible = m != null;
+        empty.Visible = m == null;
         loading = true;
         nameBox.Text = m != null ? m.Name : "";
         colorBtn.ForeColor = m != null ? Theme.Parse(m.Color) : Theme.Dim;

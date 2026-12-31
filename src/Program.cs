@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Switch between display setups with one click")]
 [assembly: AssemblyCompany("alejandrodeveloper7")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 alejandrodeveloper7")]
-[assembly: AssemblyVersion("1.1.0.0")]        // the version of the release: also in app.manifest and release-notes/
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]        // the version of the release: also in app.manifest and release-notes/
+[assembly: AssemblyFileVersion("1.1.1.0")]
 [assembly: ComVisible(false)]
 
 static class Program

@@ -71,6 +71,7 @@ public static class T
         Add("highest", "The highest", "La máxima");
         Add("rowsHelp", "Monitors other than the main one are centered on the side you choose.\nIf a mode uses a disabled monitor, the app turns it back on.",
             "Los monitores que no sean el principal se colocan centrados en el lado que elijas.\nSi un modo usa un monitor desactivado, la app lo vuelve a activar.");
+        Add("noModeYet", "There are no modes yet.\nAdd one, or copy what you have now.", "Todavía no hay modos.\nAñade uno o copia lo que tienes ahora.");
         Add("noMonitors", "No monitors were found.", "No se ha detectado ningún monitor.");
         Add("diagnostics", "Copy diagnostics", "Copiar diagnóstico");
         Add("diagnosticsTip", "Everything Windows says about your monitors, as text to paste in a bug report", "Todo lo que Windows dice de tus monitores, en texto, para pegarlo al avisar de un error");
@@ -89,6 +90,7 @@ public static class T
 
         // Files and failures
         Add("cannotRead", "The modes could not be read:\n{0}\n\nThe app starts with new ones. A copy of the old file is kept as {1}.", "No se han podido leer los modos:\n{0}\n\nLa app empieza con unos nuevos. Se guarda una copia del archivo viejo como {1}.");
+        Add("notModes", "{0} has no modes of MonitorSwitch.", "{0} no tiene modos de MonitorSwitch.");
         Add("cannotSave", "The file could not be saved: {0}\n{1}", "No se ha podido guardar {0}:\n{1}");
         Add("failed", "The app has failed:\n\n{0}\n\nDetails in {1}", "La app ha fallado:\n\n{0}\n\nDetalles en {1}");
 

@@ -1,7 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
@@ -54,10 +53,11 @@ class MainForm : BorderlessForm
         try { c = Config.Load(); }
         catch (Exception ex)
         {
-            string file = Store.PathOf(File.Exists(Store.PathOf(Config.FileName)) ? Config.FileName : OldConfig.FileName);
+            // Without a copy there is no going on: the file would be lost.
+            string name = Store.Exists(Config.FileName) ? Config.FileName : OldConfig.FileName;
             Program.Log(ex);
-            MessageBox.Show(T.Get("cannotRead", ex.Message, Path.GetFileName(file) + ".broken"), "MonitorSwitch", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            try { File.Copy(file, file + ".broken", true); } catch { }
+            string copy = Store.Backup(name, name + ".broken");
+            MessageBox.Show(T.Get("cannotRead", ex.Message, copy), "MonitorSwitch", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         if (c == null)
         {

@@ -135,6 +135,8 @@ static class Shots
             Shot("confirm-" + lang, () => new ConfirmForm(15));
             Shot("update-" + lang, () => new UpdateForm("9.9.9"));
         }
+        Look("es", "", "");
+        Shot("editor-empty", () => new EditorForm(new Config { Monitors = new List<MonitorInfo>(), Modes = new List<Mode>() }, new List<Monitor>()));
         Look("en", "#f1bd4e", "#41594c");
         Settings.Current.Latest = "9.9.9";
         Shot("main-colors", () => new MainForm(Sample(), Status()));

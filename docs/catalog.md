@@ -17,6 +17,7 @@ Everything that exists and can be reused. **Look here before creating something*
 |---|---|
 | `Store.Dir`, `PathOf(name)` | Folder of the files, with the alternative in `%APPDATA%` |
 | `Store.Read<T>(name)`, `Write(name, data)`, `Pretty(json)` | Read and write an indented JSON file |
+| `Store.Exists(name)`, `Backup(name, copy)` | A copy that never replaces another one |
 | `Config`, `MonitorInfo`, `Mode`, `ScreenSetup`, `Position` | Contents of `modes.json` |
 | `Config.Load / Save / Normalize / Clone` | `Load` also converts a file of version 1.0. `Normalize` fills what is missing |
 | `Config.Remember(live)`, `FindInfo(id)`, `Defaults(live, all)` | Known monitors; first modes |

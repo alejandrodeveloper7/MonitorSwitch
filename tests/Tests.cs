@@ -64,6 +64,31 @@ static class Tests
             Equal(false, Regex.IsMatch(File.ReadAllText(Store.PathOf("modes.json")), "Nombre|Pantallas|Principal|Confirmar"), "new file in English");
         });
 
+        Test("file of 1.0 renamed by hand", () =>
+        {
+            File.WriteAllText(Store.PathOf("modos.json.old"), "earlier copy");
+            File.WriteAllText(Store.PathOf("modes.json"), OldFile);
+            var c = Config.Load();
+            Equal("Doble,Raro", string.Join(",", c.Modes.Select(m => m.Name)), "modes are kept");
+            Equal("earlier copy", File.ReadAllText(Store.PathOf("modos.json.old")), "a copy never replaces another");
+            Equal(OldFile, File.ReadAllText(Store.PathOf("modos.json.old2")), "copy of the renamed file");
+            Equal("Doble,Raro", string.Join(",", Config.Load().Modes.Select(m => m.Name)), "saved in the new format");
+        });
+
+        Test("something else", () =>
+        {
+            foreach (string text in new[] { "{ \"Other\": 1 }", "{}", "" })
+            {
+                File.WriteAllText(Store.PathOf("modes.json"), text);
+                bool threw = false;
+                try { Config.Load(); } catch { threw = true; }
+                Equal(true, threw, "not a list of modes: " + text);
+                Equal(text, File.ReadAllText(Store.PathOf("modes.json")), "and it is not touched");
+            }
+            File.WriteAllText(Store.PathOf("modes.json"), "{ \"Modes\": [], \"Monitors\": [] }");
+            Equal(0, Config.Load().Modes.Count, "no modes is valid");
+        });
+
         Test("both files", () =>
         {
             File.WriteAllText(Store.PathOf("modos.json"), OldFile);

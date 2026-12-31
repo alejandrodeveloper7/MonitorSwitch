@@ -38,6 +38,17 @@ public static class Store
         catch { return false; }
     }
 
+    public static bool Exists(string name) { return File.Exists(PathOf(name)); }
+
+    // Copies a file as `copy`, or with a number after it when there is one already: a copy never replaces another. Returns its name.
+    public static string Backup(string name, string copy)
+    {
+        string free = copy;
+        for (int i = 2; Exists(free); i++) free = copy + i;
+        File.Copy(PathOf(name), PathOf(free));
+        return free;
+    }
+
     public static TData Read<TData>(string name) where TData : class
     {
         string p = PathOf(name);
@@ -121,23 +132,28 @@ public class Config
 
     public static readonly string[] Colors = { "#58A6FF", "#78C88C", "#E66E5A", "#E6B450", "#B48CF0", "#50C8D2", "#F08CC8", "#A0A5AF" };
 
-    // The saved modes, or null the first time. A file of version 1.0 (modos.json) is converted to the current one.
+    // The saved modes, or null the first time. A file of version 1.0 is converted, whatever its name: some people rename it to modes.json.
+    // A file that is neither format is an error, never an empty list: the caller would save over it (M-011).
     public static Config Load()
     {
-        var c = Store.Read<Config>(FileName);
-        if (c == null)
+        string name = Store.Exists(FileName) ? FileName : OldConfig.FileName;
+        var fields = Store.Read<Dictionary<string, object>>(name);
+        if (fields == null && !Store.Exists(name)) return null;
+        if (fields != null && (fields.ContainsKey("Modes") || fields.ContainsKey("Monitors")))
         {
-            var old = Store.Read<OldConfig>(OldConfig.FileName);
-            if (old == null) return null;
-            c = old.Convert();
+            var c = Store.Read<Config>(name);
             c.Normalize();
-            c.Save();
-            // Kept as a copy, out of the way: deleting modes.json must not bring it back.
-            try { File.Copy(Store.PathOf(OldConfig.FileName), Store.PathOf(OldConfig.FileName + ".old"), true); File.Delete(Store.PathOf(OldConfig.FileName)); } catch { }
+            if (name != FileName) c.Save();
             return c;
         }
-        c.Normalize();
-        return c;
+        if (fields == null || !fields.ContainsKey("Modos") && !fields.ContainsKey("Monitores")) throw new Exception(T.Get("notModes", name));
+
+        var converted = Store.Read<OldConfig>(name).Convert();
+        converted.Normalize();
+        Store.Backup(name, OldConfig.FileName + ".old");      // first the copy, then the new file
+        converted.Save();
+        if (name != FileName) try { File.Delete(Store.PathOf(name)); } catch { }   // deleting modes.json must not bring it back
+        return converted;
     }
 
     public void Save() { Store.Write(FileName, this); }

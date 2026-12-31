@@ -21,7 +21,7 @@ the base windows use `Native` for shadow, corners and dragging.
 ### Start
 1. `Program.Main` registers the error handlers, which show the error and write it to `MonitorSwitch-error.txt`.
 2. `MainForm` shows up at once with "Looking for monitors...".
-3. In another thread, `LoadOrCreate` reads `modes.json` (or converts `modos.json`, D-016). Without a file it **only reads** the monitors and creates the
+3. In another thread, `LoadOrCreate` reads `modes.json` (or converts a file of version 1.0, recognized by its contents, D-016). Without a file it **only reads** the monitors and creates the
    first modes with `Config.Defaults`: "Current", when more than one monitor is active, and "Main only", at its highest resolution (D-012).
 4. `Config.Remember(Display.All())` keeps the connected monitors and what each one supports, to be able to edit them while they are off.
 5. `Updates.CheckDaily` asks GitHub, once a day at most, and the window draws the notice when there is a newer version.

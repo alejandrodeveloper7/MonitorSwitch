@@ -1,7 +1,7 @@
 # Progress
 
 ## State
-Version 1.1.0. It works on Windows 10 and 11 with several monitors, also with two graphics cards.
+Version 1.1.1. It works on Windows 10 and 11 with several monitors, also with two graphics cards.
 
 "Turning on" a monitor means adding it to the desktop of Windows. The app cannot switch on a monitor that is off with its own button.
 
@@ -15,6 +15,7 @@ Version 1.1.0. It works on Windows 10 and 11 with several monitors, also with tw
 | 1.0.8 | Sees and turns on disabled monitors with the CCD API (D-014) |
 | 1.0.10 | The monitor of each output comes from CCD (M-009). "Copy diagnostics" |
 | 1.1.0 | English and Spanish, Settings, colors, notice of new versions, bugs and ideas, license, `modes.json` instead of `modos.json`, code split in files, tests |
+| 1.1.1 | The file of 1.0 is recognized by its contents, not by its name (M-011). Readable editor without modes |
 
 ## To confirm on a real PC
 - Starting with only one monitor active, the editor shows all of them, and a mode with a disabled one turns it on (D-014).

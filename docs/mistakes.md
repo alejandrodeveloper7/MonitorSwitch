@@ -43,3 +43,7 @@ For any detection problem, ask for "Copy diagnostics" first. Files made before 1
 
 ### M-010 · A README image is a promise
 The images were drawn by hand: they showed another language and a mode that lowered the resolution to play. **Avoid it:** the screenshot comes from the real windows (`Shots`), and the examples show the use people want: gaming goes up to the highest resolution and Hz.
+
+### M-011 · Modes lost: a file of 1.0 renamed to `modes.json` was read as empty and saved over
+The converter only looked at the name of the file. The serializer ignores fields it does not know, so the old file became an empty list without any error, and the app saved it.
+**Avoid it:** recognize a format by its contents. A file without the expected fields is an error, not an empty file. Copy a file of the person before writing over it.
