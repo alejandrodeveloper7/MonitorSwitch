@@ -1,38 +1,68 @@
-name: Release
+# Builds and tests MonitorSwitch on Windows and publishes a portable zip.
+# Every push builds. On main, when no release vX.Y.Z exists yet for the version in src/Program.cs, it creates the tag and the release.
+name: Build & Release
 
-# Cada push a main compila la app y publica un GitHub Release nuevo con el zip.
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  release:
+  build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Compilar
-        shell: pwsh
-        run: ./build.ps1
-
-      - name: Empaquetar
+      - name: Read version
+        id: ver
         shell: pwsh
         run: |
-          Copy-Item src/MonitorSwitch.cs, src/MonitorSwitch.ico, src/app.manifest dist/
-          Compress-Archive -Path dist/* -DestinationPath MonitorSwitch.zip -Force
+          $v = (Select-String -Path src/Program.cs -Pattern 'AssemblyVersion\("(\d+\.\d+\.\d+)\.0"\)').Matches[0].Groups[1].Value
+          foreach ($x in @('src/Program.cs', "AssemblyFileVersion(`"$v.0`")"), @('src/app.manifest', "version=`"$v.0`" name=`"MonitorSwitch.app`"")) {
+            if (-not (Select-String -Path $x[0] -SimpleMatch $x[1])) { throw "$($x[0]) is not at version $v" }
+          }
+          if (-not (Test-Path "packaging/release-notes/$v.md")) { throw "packaging/release-notes/$v.md is missing" }
+          "version=$v" >> $env:GITHUB_OUTPUT
 
-      - name: Publicar release
+      - name: Build and test
+        shell: powershell
+        run: ./build.ps1 -Test
+
+      - name: Package portable zip
+        id: pkg
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.version }}'
+          $i = (Get-Item dist/MonitorSwitch.exe).VersionInfo
+          $i | Format-List ProductName, FileDescription, FileVersion, CompanyName, LegalCopyright
+          if ($i.ProductName -ne 'MonitorSwitch' -or $i.FileVersion -ne "$v.0") { throw 'Wrong exe metadata' }
+          New-Item -ItemType Directory -Force dist/MonitorSwitch | Out-Null
+          Copy-Item dist/MonitorSwitch.exe dist/MonitorSwitch/
+          Copy-Item LICENSE dist/MonitorSwitch/LICENSE.txt
+          (Get-Content packaging/README.txt -Raw).Replace('{{VERSION}}', $v) | Set-Content dist/MonitorSwitch/README.txt -NoNewline
+          $zip = "MonitorSwitch-$v-portable-win64.zip"
+          Compress-Archive -Path dist/MonitorSwitch -DestinationPath "dist/$zip" -Force
+          "zip=dist/$zip" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MonitorSwitch-${{ steps.ver.outputs.version }}
+          path: |
+            dist/MonitorSwitch/
+            dist/shots/
+
+      - name: Publish release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v1.0.${{ github.run_number }}"
-          $msg = git log -1 --pretty=%B
-          gh release create $tag MonitorSwitch.zip `
-            --target "${{ github.sha }}" `
-            --title "MonitorSwitch $tag" `
-            --notes "$msg"
+          $v = '${{ steps.ver.outputs.version }}'
+          gh release view "v$v" *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "v$v already released"; exit 0 }
+          gh release create "v$v" '${{ steps.pkg.outputs.zip }}' --target '${{ github.sha }}' --title "MonitorSwitch $v" --notes-file "packaging/release-notes/$v.md"
+          exit $LASTEXITCODE

@@ -1,3 +1,4 @@
+"""Makes the icon of the app. Needs Pillow. It leaves MonitorSwitch.ico in the current folder; the app uses the one in src/."""
 from PIL import Image, ImageDraw
 S=1024
 im=Image.new("RGBA",(S,S),(0,0,0,0)); d=ImageDraw.Draw(im)

@@ -1,12 +1,12 @@
 # MonitorSwitch
 
-![The MonitorSwitch window with three modes on the left. Clicking each one rearranges the displays on the right: three screens, then only the main one at 1920 × 1080, then two screens](docs/images/hero.gif)
+![Three modes on the left. Work turns on three screens, with the main one at 2560 × 1440. Gaming turns off the sides and takes the main one up to 3840 × 2160 at 144 Hz. Two screens brings one back](docs/images/hero.gif)
 
-**Your display setups, one click away.** MonitorSwitch is a small portable Windows app that switches between display modes. Each mode says which monitors are on, which one is the main display, where the others go, and the resolution and refresh rate of each one. No more digging through Display settings to drop to 1080p for a game or to turn the second screen back on.
+**Your display setups, one click away.** MonitorSwitch is a small portable Windows app that switches between display modes. Each mode says which monitors are on, which one is the main display, where the others go, and the resolution and refresh rate of each one. Three screens to work, and one click later a single one at 4K and its highest refresh rate to play, without digging through Display settings.
 
 ![The main window with three modes, next to the mode editor: each monitor gets a position, a resolution and a refresh rate](docs/images/screenshot.png)
 
-**Download:** get the latest `MonitorSwitch.zip` from [Releases](../../releases), unzip it and run `MonitorSwitch.exe`. There is nothing to install.
+**Download:** get the latest zip from [Releases](../../releases), unzip it and run `MonitorSwitch.exe`. There is nothing to install.
 
 ## Highlights
 
@@ -21,18 +21,32 @@
 - **"Copy what I have now"** creates a mode from your current Windows setup, the quickest way to add one.
 - **Disabled monitors too:** every connected monitor shows up in the editor, even if it is disabled in Windows, and it is turned back on when a mode needs it.
 - **Recognizes each monitor** by its hardware ID, so modes keep working when Windows renumbers the displays.
-- **Borderless window** that you drag from any empty spot. Press `Esc` to close it.
-- **Portable:** your modes live in `modos.json` next to the .exe, readable and editable by hand. If that folder isn't writable, they go to `%APPDATA%\MonitorSwitch`.
-- **Private:** no network access at all.
+- **Compact window** that you drag from any empty spot. Press `Esc` to close it.
+- **Interface:** English and Spanish, dark theme, and the background and accent colors of your choice.
+- **New versions:** a notice inside the app when there is one. It can be turned off.
+- **Portable:** your modes live in `modes.json` next to the .exe, readable and editable by hand, and your settings in `settings.json`. If that folder isn't writable, they go to `%APPDATA%\MonitorSwitch`.
+- **Private:** nothing about you or your monitors leaves your PC. The only connection asks GitHub, once a day at most, whether there is a new version.
 
 Requirements: Windows 10 or 11 with .NET Framework 4.8, which Windows already includes. The .exe is not signed, so SmartScreen or your antivirus may warn the first time. Choose "More info" and then "Run anyway".
 
-## How it works
+To update, close MonitorSwitch and put the new `MonitorSwitch.exe` in the place of the old one. Leave `modes.json` and `settings.json` where they are.
 
-MonitorSwitch uses the Windows display API (`ChangeDisplaySettingsEx`) to set every monitor at once, and `DisplaySwitch.exe` only as a last resort. It is a single C# file with no dependencies, built with the C# compiler that ships with Windows:
+Something does not work, or you have an idea? [Open an issue](../../issues/new/choose).
+
+## Building on Windows
+
+MonitorSwitch uses the Windows display APIs directly. It is written in C# with no dependencies, and built with the compiler that Windows includes:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-This leaves the app in `dist/MonitorSwitch.exe`. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it is organized.
+This leaves the app in `dist/MonitorSwitch.exe`. [docs/architecture.md](docs/architecture.md) explains how it is organized.
+
+## Tests
+
+Add `-Test` to the same command. It checks the files, the colors, the versions and both languages, and then opens every window with invented monitors and saves a picture of each one in `dist/shots`. It never changes your displays.
+
+## License
+
+MonitorSwitch is source available under the [MIT License with the Commons Clause](LICENSE). You can use it for free, also at work, read the code and change it. You cannot sell MonitorSwitch, or a product or service whose value comes mostly from it.

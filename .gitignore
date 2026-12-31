@@ -1,5 +1,7 @@
 dist/
 *.exe
 *.zip
-modos.json
+modes.json
+settings.json
+modos.json*
 MonitorSwitch-error.txt
