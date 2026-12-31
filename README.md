@@ -1,18 +1,38 @@
 # MonitorSwitch
 
-Una ventanita para Windows 11 que cambia la configuración de los monitores con un clic: qué monitores están encendidos, cuál es el principal, dónde va cada uno y a qué resolución y frecuencia funcionan.
+![The MonitorSwitch window with three modes on the left. Clicking each one rearranges the displays on the right: three screens, then only the main one at 1920 × 1080, then two screens](docs/images/hero.gif)
 
-Los modos se crean, editan y borran desde la propia app (botón **⚙ Editar**) y se guardan en `modos.json`, al lado del `.exe`.
+**Your display setups, one click away.** MonitorSwitch is a small portable Windows app that switches between display modes. Each mode says which monitors are on, which one is the main display, where the others go, and the resolution and refresh rate of each one. No more digging through Display settings to drop to 1080p for a game or to turn the second screen back on.
 
-## Descargar
+![The main window with three modes, next to the mode editor: each monitor gets a position, a resolution and a refresh rate](docs/images/screenshot.png)
 
-Cada push a `main` publica un release nuevo. Baja el `MonitorSwitch.zip` del último release, descomprímelo y abre `MonitorSwitch.exe`.
-Como el programa no está firmado, la primera vez Windows SmartScreen puede avisar: pulsa *Más información* y luego *Ejecutar de todas formas*.
+**Download:** get the latest `MonitorSwitch.zip` from [Releases](../../releases), unzip it and run `MonitorSwitch.exe`. There is nothing to install.
 
-## Compilar a mano
+## Highlights
+
+- **One button per setup.** Work, gaming, movie night: make as many modes as you like and give each one a name and a color.
+- **Starts from what you have.** On first launch it only reads your monitors and creates two modes: *Current*, your setup as it is now, and *Main only*, the main display alone at its highest resolution. It changes nothing until you click.
+- **Safe to try.** After every switch it asks whether to keep the new setup. If you don't answer, for example because the screen went black, it goes back on its own after 15 seconds, just like Windows does.
+- **Only what your monitors support.** The editor lists the real resolutions and refresh rates of each monitor, so you can't pick one it can't show.
+
+## All features
+
+- **Per monitor, per mode:** main, left, right, above, below or off, plus resolution and refresh rate. Monitors placed on a side are centered on the main one, and several on the same side are lined up outwards.
+- **"Copy what I have now"** creates a mode from your current Windows setup, the quickest way to add one.
+- **Monitors that are off:** monitors that are connected but disabled in Windows still show up in the editor and are turned back on when a mode needs them.
+- **Recognizes each monitor** by its hardware ID, so modes keep working when Windows renumbers the displays.
+- **Borderless window** that you drag from any empty spot. Press `Esc` to close it.
+- **Portable:** your modes live in `modos.json` next to the .exe, readable and editable by hand. If that folder isn't writable, they go to `%APPDATA%\MonitorSwitch`.
+- **Private:** no network access at all.
+
+Requirements: Windows 10 or 11 with .NET Framework 4.8, which Windows already includes. The .exe is not signed, so SmartScreen or your antivirus may warn the first time. Choose "More info" and then "Run anyway".
+
+## How it works
+
+MonitorSwitch uses the Windows display API (`ChangeDisplaySettingsEx`) to set every monitor at once, and `DisplaySwitch.exe` only as a last resort. It is a single C# file with no dependencies, built with the C# compiler that ships with Windows:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-Deja el ejecutable en `dist/MonitorSwitch.exe`. Usa el compilador `csc.exe` que trae Windows, así que no hace falta instalar nada.
+This leaves the app in `dist/MonitorSwitch.exe`. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it is organized.

@@ -104,6 +104,7 @@ public class Config
 {
     public List<MonitorInfo> Monitores;
     public List<Modo> Modos;
+    public bool Confirmar = true;     // pedir "¿Mantener?" tras aplicar un modo (se deshace solo si no se contesta)
 
     public static readonly string[] Posiciones = { "Principal", "Izquierda", "Derecha", "Arriba", "Abajo", "Apagado" };
     public static readonly string[] Colores = { "#58A6FF", "#78C88C", "#E66E5A", "#E6B450", "#B48CF0", "#50C8D2", "#F08CC8", "#A0A5AF" };
@@ -191,30 +192,24 @@ public class Config
         return changed;
     }
 
-    // Tus 3 modos de siempre, para la primera vez que se abre la app.
-    public static Config Defaults(List<Monitor> live)
+    // Modos de partida, la primera vez que se abre la app. Solo se leen los monitores: no se toca nada.
+    //   "Actual": la configuración que hay ahora mismo, para poder volver a ella.
+    //   "Solo principal": el monitor principal de Windows, solo y a su resolución máxima.
+    public static Config Defaults(List<Monitor> live, List<Monitor> all)
     {
         var c = new Config { Monitores = new List<MonitorInfo>(), Modos = new List<Modo>() };
-        c.Remember(live);
+        c.Remember(all);
+        if (live.Count == 0) return c;
+
+        if (live.Count > 1)
+            c.Modos.Add(Display.FromCurrent(live, "Actual", Colores[0]));
+
         var main = Display.PickMain(live);
-        var second = live.FirstOrDefault(m => m != main);
-
-        var normal = new Modo { Nombre = "Normal", Color = Colores[0], Pantallas = new List<Pantalla>() };
-        normal.Pantallas.Add(new Pantalla { Monitor = main.Id, Posicion = "Principal", Ancho = 3840, Alto = 2160, Hz = 144 });
-
-        var doble = new Modo { Nombre = "Doble", Color = Colores[1], Pantallas = new List<Pantalla>() };
-        doble.Pantallas.Add(new Pantalla { Monitor = main.Id, Posicion = "Principal", Ancho = 3840, Alto = 2160, Hz = 144 });
-        if (second != null)
-            doble.Pantallas.Add(new Pantalla { Monitor = second.Id, Posicion = "Izquierda", Ancho = 1920, Alto = 1080, Hz = 60 });
-
-        var juegos = new Modo { Nombre = "Juegos", Color = Colores[2], Pantallas = new List<Pantalla>() };
-        juegos.Pantallas.Add(new Pantalla { Monitor = main.Id, Posicion = "Principal", Ancho = 1920, Alto = 1080, Hz = 144 });
-
-        // Si el monitor no admite justo esos valores, se cae al más parecido que sí admita.
-        foreach (var modo in new[] { normal, doble, juegos })
-            foreach (var p in modo.Pantallas) FitToMonitor(p, c.FindInfo(p.Monitor));
-
-        c.Modos.Add(normal); c.Modos.Add(doble); c.Modos.Add(juegos);
+        var solo = new Modo { Nombre = "Solo principal", Color = Colores[1], Pantallas = new List<Pantalla>() };
+        var p = new Pantalla { Monitor = main.Id, Posicion = "Principal", Ancho = main.W, Alto = main.H, Hz = main.Hz };
+        if (main.Modes.Count > 0) Monitor.ParseKey(main.Modes[0], out p.Ancho, out p.Alto, out p.Hz);
+        solo.Pantallas.Add(p);
+        c.Modos.Add(solo);
         return c;
     }
 
@@ -276,7 +271,6 @@ public class Monitor
     public int X, Y, W, H, Hz;
     public List<string> Modes = new List<string>();
 
-    public bool Supports4K { get { return Modes.Any(s => s.StartsWith("3840x2160@")); } }
 
     public static string ModeKey(int w, int h, int hz) { return w + "x" + h + "@" + hz; }
     public static int ParseHz(string key) { int w, h, hz; ParseKey(key, out w, out h, out hz); return hz; }
@@ -432,12 +426,49 @@ static class Display
         return Attached();
     }
 
-    // El principal es el que admite 4K; si no se puede saber, el que Windows marca como principal.
+    // El principal de un modo nuevo: el que Windows marca como principal ahora.
     public static Monitor PickMain(List<Monitor> mons)
     {
-        var k4 = mons.Where(m => m.Supports4K).ToList();
-        if (k4.Count == 1) return k4[0];
         return mons.FirstOrDefault(m => m.Primary) ?? mons[0];
+    }
+
+    // Foto exacta de la configuración actual, para poder deshacer un cambio.
+    public class Snapshot
+    {
+        public List<KeyValuePair<string, Native.DEVMODE>> Monitors = new List<KeyValuePair<string, Native.DEVMODE>>();
+        public string PrimaryDevice;
+    }
+
+    public static Snapshot TakeSnapshot()
+    {
+        var snap = new Snapshot();
+        foreach (var m in Attached())
+        {
+            var dm = NewMode();
+            if (!Native.EnumDisplaySettings(m.Device, Native.ENUM_CURRENT_SETTINGS, ref dm)) continue;
+            dm.dmFields = Native.DM_PELSWIDTH | Native.DM_PELSHEIGHT | Native.DM_DISPLAYFREQUENCY | Native.DM_BITSPERPEL | Native.DM_POSITION;
+            snap.Monitors.Add(new KeyValuePair<string, Native.DEVMODE>(m.Device, dm));
+            if (m.Primary) snap.PrimaryDevice = m.Device;
+        }
+        return snap;
+    }
+
+    // Vuelve exactamente a la foto: mismos monitores, posiciones, resolución y Hz.
+    public static void Restore(Snapshot snap)
+    {
+        if (snap == null || snap.Monitors.Count == 0) return;
+        var saved = snap.Monitors.OrderByDescending(kv => kv.Key == snap.PrimaryDevice).ToList();
+        foreach (var kv in saved)
+            Set(kv.Key, kv.Value, kv.Key == snap.PrimaryDevice ? Native.CDS_SET_PRIMARY : 0);
+        foreach (var m in Attached().Where(a => !saved.Any(kv => kv.Key == a.Device)))
+        {
+            var off = NewMode();
+            off.dmFields = Native.DM_POSITION | Native.DM_PELSWIDTH | Native.DM_PELSHEIGHT;
+            Set(m.Device, off, 0);
+        }
+        ApplyAll();
+        int expected = saved.Count;
+        WaitFor(l => l.Count == expected, 3000);
     }
 
     // Empareja el monitor guardado con uno real: por Id exacto, y si no, por modelo.
@@ -602,53 +633,22 @@ static class Theme
 
 // ───────────────────────────── Ventana principal ─────────────────────────────
 
-class MainForm : Form
+// Ventana sin borde de Windows con el estilo de la app. Base de MainForm y ConfirmForm.
+class BorderlessForm : Form
 {
-    Config cfg;
-    Label status;
-    Button gear;
-    List<Button> buttons = new List<Button>();
-    float k;
-    bool busy;
+    protected float k;
+    protected int S(int v) { return (int)(v * k); }
 
-    public MainForm()
+    public BorderlessForm()
     {
-        Text = "MonitorSwitch";
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Bg; ForeColor = Theme.Fg;
         Font = new Font("Segoe UI", 10F);
         DoubleBuffered = true;
-        KeyPreview = true;
-        KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
         MouseDown += Drag;
-        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         k = Theme.Scale(this);
-
-        // La ventana sale enseguida; los monitores se detectan después, sin bloquearla.
-        cfg = new Config { Monitores = new List<MonitorInfo>(), Modos = new List<Modo>() };
-        Build();
-        gear.Enabled = false;
-        status.Text = "Detectando monitores...";
-        Shown += (s, e) =>
-        {
-            var t = new Thread(() =>
-            {
-                Config loaded = null; string error = null;
-                try { loaded = LoadOrCreate(); }
-                catch (Exception ex) { error = ex.ToString(); Program.Log(ex); }
-                BeginInvoke((Action)(() =>
-                {
-                    if (loaded != null) { cfg = loaded; Build(); CenterToScreen(); }
-                    else status.Text = "✗ Error al arrancar:\n" + error + "\n\n(guardado en " + Program.LogPath + ")";
-                    FitHeight();
-                }));
-            });
-            t.IsBackground = true;
-            t.Start();
-        };
     }
 
     // Sin borde de Windows: sombra, esquinas redondeadas (Windows 11) y se puede minimizar desde la barra de tareas.
@@ -677,14 +677,14 @@ class MainForm : Form
     }
 
     // Arrastrar la ventana pinchando en cualquier zona vacía o en el título.
-    void Drag(object sender, MouseEventArgs e)
+    protected void Drag(object sender, MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
         Native.ReleaseCapture();
         Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);   // WM_NCLBUTTONDOWN, HTCAPTION
     }
 
-    Button TitleButton(string text, int x, int y, Color hover, EventHandler click)
+    protected Button TitleButton(string text, int x, int y, Color hover, EventHandler click)
     {
         var b = Theme.FlatButton(text, k);
         b.BackColor = Theme.Bg;
@@ -699,6 +699,48 @@ class MainForm : Form
         return b;
     }
 
+}
+
+class MainForm : BorderlessForm
+{
+    Config cfg;
+    Label status;
+    Button gear;
+    List<Button> buttons = new List<Button>();
+    bool busy;
+
+    public MainForm()
+    {
+        Text = "MonitorSwitch";
+        StartPosition = FormStartPosition.CenterScreen;
+        KeyPreview = true;
+        KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+        // La ventana sale enseguida; los monitores se detectan después, sin bloquearla.
+        cfg = new Config { Monitores = new List<MonitorInfo>(), Modos = new List<Modo>() };
+        Build();
+        gear.Enabled = false;
+        status.Text = "Detectando monitores...";
+        Shown += (s, e) =>
+        {
+            var t = new Thread(() =>
+            {
+                Config loaded = null; string error = null;
+                try { loaded = LoadOrCreate(); }
+                catch (Exception ex) { error = ex.ToString(); Program.Log(ex); }
+                BeginInvoke((Action)(() =>
+                {
+                    if (loaded != null) { cfg = loaded; Build(); CenterToScreen(); }
+                    else status.Text = "✗ Error al arrancar:\n" + error + "\n\n(guardado en " + Program.LogPath + ")";
+                    FitHeight();
+                }));
+            });
+            t.IsBackground = true;
+            t.Start();
+        };
+    }
+
     static Config LoadOrCreate()
     {
         Config c = null;
@@ -706,16 +748,14 @@ class MainForm : Form
         catch (Exception ex)
         {
             MessageBox.Show("No he podido leer " + Config.FilePath + ":\n" + ex.Message +
-                "\n\nVoy a empezar con los modos de siempre. El archivo viejo se guarda como modos.json.roto.",
+                "\n\nVoy a empezar con los modos iniciales. El archivo viejo se guarda como modos.json.roto.",
                 "MonitorSwitch", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             try { File.Copy(Config.FilePath, Config.FilePath + ".roto", true); } catch { }
         }
-        var live = Display.Attached();
         if (c == null)
         {
-            // Primera vez: enciende los dos monitores un momento para conocerlos y crear el modo Doble.
-            if (live.Count < 2) live = Display.TurnAllOn(l => l.Count >= 2, s => { });
-            c = Config.Defaults(live);
+            // Primera vez: solo se leen los monitores, no se cambia nada de la pantalla.
+            c = Config.Defaults(Display.Attached(), Display.All());
             TrySave(c);
         }
         else if (c.Remember(Display.All())) TrySave(c);
@@ -731,8 +771,6 @@ class MainForm : Form
                 "MonitorSwitch", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
-
-    int S(int v) { return (int)(v * k); }
 
     void Build()
     {
@@ -824,27 +862,55 @@ class MainForm : Form
         if (busy) return;
         SetBusy(true);
         Action<string> log = msg => BeginInvoke((Action)(() => { status.Text = msg; FitHeight(); }));
-        var snapshot = cfg;
+        var current = cfg;
+        RunInBackground(() =>
+        {
+            var before = Display.TakeSnapshot();
+            Display.Apply(modo, current, log);
+            Thread.Sleep(1000);
+            return before;
+        }, before =>
+        {
+            if (!current.Confirmar) { Done("✓ Modo " + modo.Nombre + " aplicado.\n" + Summary(current)); return; }
+            bool keep, dontAskAgain;
+            using (var dlg = new ConfirmForm(15))
+            {
+                dlg.Icon = Icon;
+                keep = dlg.ShowDialog() == DialogResult.OK;
+                dontAskAgain = dlg.DontAskAgain;
+            }
+            if (dontAskAgain) { current.Confirmar = false; TrySave(current); }
+            if (keep) { Done("✓ Modo " + modo.Nombre + " aplicado.\n" + Summary(current)); return; }
+            status.Text = "Deshaciendo el cambio...";
+            RunInBackground(() => { Display.Restore(before); Thread.Sleep(800); return before; },
+                b => Done("↺ Cambio deshecho. Todo está como antes.\n" + Summary(current)));
+        });
+    }
+
+    // Trabajo en segundo plano: work() corre en otro hilo; then() o el error, en el de la ventana.
+    void RunInBackground(Func<Display.Snapshot> work, Action<Display.Snapshot> then)
+    {
         var t = new Thread(() =>
         {
-            string result;
-            try
-            {
-                Display.Apply(modo, snapshot, log);
-                Thread.Sleep(1000);
-                result = "✓ Modo " + modo.Nombre + " aplicado.\n" + Summary(snapshot);
-            }
-            catch (Exception ex) { result = "✗ " + ex.Message; }
+            Display.Snapshot result = null; Exception error = null;
+            try { result = work(); }
+            catch (Exception ex) { error = ex; }
             BeginInvoke((Action)(() =>
             {
-                status.Text = result;
-                SetBusy(false);
-                FitHeight();
-                CenterToScreen();
+                if (error != null) Done("✗ " + error.Message);
+                else then(result);
             }));
         });
         t.IsBackground = true;
         t.Start();
+    }
+
+    void Done(string text)
+    {
+        status.Text = text;
+        SetBusy(false);
+        FitHeight();
+        CenterToScreen();
     }
 
     void OpenEditor()
@@ -881,6 +947,66 @@ class MainForm : Form
     void ShowCurrent() { status.Text = "Ahora mismo:\n" + Summary(cfg); }
 }
 
+// ───────────────────────────── Confirmar el cambio ─────────────────────────────
+
+// "¿Mantener esta configuración?" con cuenta atrás. Si nadie contesta, se deshace (como hace Windows).
+class ConfirmForm : BorderlessForm
+{
+    public bool DontAskAgain { get { return dontAsk.Checked; } }
+    CheckBox dontAsk;
+    Label countdown;
+    int left;
+    System.Windows.Forms.Timer timer;
+
+    public ConfirmForm(int seconds)
+    {
+        Text = "MonitorSwitch";
+        StartPosition = FormStartPosition.CenterScreen;   // en el monitor principal nuevo
+        TopMost = true;
+        ShowInTaskbar = false;
+        left = seconds;
+        ClientSize = new Size(S(380), S(170));
+
+        var title = new Label { Text = "¿Mantener esta configuración?", Font = new Font("Segoe UI Semibold", 13F),
+            AutoSize = true, Location = new Point(S(20), S(18)), ForeColor = Theme.Fg };
+        title.MouseDown += Drag;
+        Controls.Add(title);
+
+        countdown = new Label { AutoSize = true, Location = new Point(S(20), S(52)), ForeColor = Theme.Dim };
+        Controls.Add(countdown);
+
+        dontAsk = new CheckBox { Text = "No volver a preguntar", AutoSize = true, ForeColor = Theme.Dim,
+            Location = new Point(S(20), S(84)), Font = new Font("Segoe UI", 9F) };
+        Controls.Add(dontAsk);
+
+        var keep = Theme.FlatButton("Mantener", k);
+        keep.BackColor = Color.FromArgb(48, 92, 150);
+        keep.Width = S(110); keep.Location = new Point(ClientSize.Width - S(20) - S(110), ClientSize.Height - S(48));
+        keep.Click += (s, e) => { DialogResult = DialogResult.OK; Close(); };
+        Controls.Add(keep);
+
+        var undo = Theme.FlatButton("Deshacer", k);
+        undo.Width = S(110); undo.Location = new Point(keep.Left - S(8) - S(110), keep.Top);
+        undo.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
+        Controls.Add(undo);
+        AcceptButton = keep;
+        CancelButton = undo;
+
+        UpdateText();
+        timer = new System.Windows.Forms.Timer { Interval = 1000 };
+        timer.Tick += (s, e) =>
+        {
+            left--;
+            if (left <= 0) { timer.Stop(); DialogResult = DialogResult.Cancel; Close(); return; }
+            UpdateText();
+        };
+        Shown += (s, e) => { Activate(); timer.Start(); };
+        FormClosed += (s, e) => timer.Dispose();
+    }
+
+    void UpdateText() { countdown.Text = "Si no contestas, se deshace en " + left + " s."; }
+}
+
 // ───────────────────────────── Editor de modos ─────────────────────────────
 
 class EditorForm : Form
@@ -910,7 +1036,7 @@ class EditorForm : Form
         BackColor = Theme.Bg; ForeColor = Theme.Fg;
         Font = new Font("Segoe UI", 9.5F);
         k = Theme.Scale(this);
-        ClientSize = new Size(S(760), S(440));
+        ClientSize = new Size(S(760), S(480));
 
         // Columna izquierda: lista de modos
         list = new ListBox
@@ -967,7 +1093,7 @@ class EditorForm : Form
         detail.Controls.Add(new Label
         {
             Text = "Los monitores que no sean el principal se colocan centrados en el lado que elijas.\n" +
-                   "Si un modo necesita un monitor apagado, la app lo enciende sola.",
+                   "Si un modo usa un monitor desactivado, la app lo vuelve a activar.",
             ForeColor = Theme.Dim, AutoSize = true, MaximumSize = new Size(S(508), 0),
             Location = new Point(0, S(300)), Font = new Font("Segoe UI", 8.5F)
         });
@@ -978,6 +1104,15 @@ class EditorForm : Form
         save.Width = S(110); save.Location = new Point(ClientSize.Width - S(16) - S(110), ClientSize.Height - S(46));
         save.Click += (s, e) => TrySave();
         Controls.Add(save);
+
+        var confirm = new CheckBox
+        {
+            Text = "Pedir confirmación al cambiar de modo", AutoSize = true, ForeColor = Theme.Dim,
+            Checked = cfg.Confirmar, Font = new Font("Segoe UI", 9F),
+            Location = new Point(S(16), ClientSize.Height - S(40))
+        };
+        confirm.CheckedChanged += (s, e) => cfg.Confirmar = confirm.Checked;
+        Controls.Add(confirm);
 
         var cancel = Theme.FlatButton("Cancelar", k);
         cancel.Width = S(110); cancel.Location = new Point(save.Left - S(8) - S(110), save.Top);
@@ -1094,8 +1229,9 @@ class EditorForm : Form
 
             var name = new Label
             {
-                Text = mi.Nombre + (on ? "" : "\n(apagado ahora)"), AutoSize = false,
-                Size = new Size(S(176), S(40)), Location = new Point(0, y), ForeColor = Theme.Fg,
+                // Dos líneas como mucho: el nombre largo se parte solo y los apagados van en gris.
+                Text = mi.Nombre + (on ? "" : " (apagado)"), AutoSize = false,
+                Size = new Size(S(176), S(44)), Location = new Point(0, y - S(2)), ForeColor = on ? Theme.Fg : Theme.Dim,
                 TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI", 9F)
             };
             rowsPanel.Controls.Add(name);
